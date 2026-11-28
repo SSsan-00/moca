@@ -33,13 +33,16 @@ python -m unittest discover -s tests -t . -p test_windows_recovery_faults.py -v
 | 変異 | 検出する回帰条件 |
 | --- | --- |
 | `stale-mapping` | 移行先編集後に古い対応証跡を有効と表示しない。 |
+| `first-target-only` | 2つ目の対象だけが変わってもRunは未完了に戻る。 |
+| `shared-finding-approval` | 同じファイルの同じ版でも、別の指摘に理由付き承認を流用しない。 |
+| `restored-operation-reissued` | 再起動後も待機操作のIDと受付順が変わらない。 |
 | `stale-verification` | 古い対象版の検証記録で完了と表示しない。 |
 | `repair-charged-twice` | 1回の修正試行を履歴に二重計上しない。 |
 | `current-rule-newline` | 現行Runの固定した必須ルール本文を、改行を含めてそのまま保持する。 |
 
 変異が正しく適用され、正常版が通り、意図したアサーションだけが失敗したものを検出成功とする。構文エラー・無関係な例外・タイムアウト・対象行未実行は検出に数えない。変異後も通る場合は未検出として、テスト不足と等価な変異を人が区別する。カバレッジや全体の変異スコアの保証ではない。実ファイル置換・終了未確認の安全条件は上の実プロセス／既存回帰で別に検査し、今回はその変異率を計算しない。
 
-Windowsの必須CIには最初の変異と、無関係なエラーを誤って検出としない分類テストを含める。4変異すべては次で再現する。
+Windowsの必須CIには `stale-mapping`、上記の現行契約3種と、無関係なエラーを誤って検出としない分類テストを含める。全7変異は次で再現する。
 
 ```powershell
 python -m tests.quality.test_workflow_mutations --full
