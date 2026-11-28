@@ -598,7 +598,7 @@ class ParallelDashboardTests(HarnessCase):
 
     def test_waiting_new_runs_keep_the_submitted_model_and_default_across_restart(self):
         self.manager.limit = 0
-        expected = [("first", "high"), (None, None)]
+        expected = [("first", "high"), (None, None), ("third", None)]
         ids = []
         for index, (model, effort) in enumerate(expected):
             self.settings.update(junie_model=model, junie_effort=effort)
@@ -607,13 +607,49 @@ class ParallelDashboardTests(HarnessCase):
         self.settings.update(junie_model="later", junie_effort="low")
         restored = RunManager(self.settings, dashboard.Dashboard())
         self.addCleanup(restored.close)
-        def selected(view, config, action):
-            return config["junie_model"], config["junie_effort"]
+        requested = {}
+        def migrate(command, completion, token, targets, **kwargs):
+            target, = targets
+            requested[target.stem] = tuple(command[command.index(flag) + 1] if flag in command else None
+                                           for flag in ("--model", "--effort"))
+            target.write_text("class Migrated {}\n")
+            completion.write_text(token)
+            return 0
 
-        with patch.object(dashboard, "execute_dashboard_action", side_effect=selected):
+        with patch.object(junie_cli, "run_interactive", side_effect=migrate):
             restored.start_pending()
-            self.wait_until(lambda: not restored.busy)
-        self.assertEqual([restored.results[run_id] for run_id in ids], expected)
+            with restored.condition:
+                self.assertTrue(restored.condition.wait_for(lambda: not restored.busy, timeout=90))
+        for index, run_id in enumerate(ids):
+            record = json.loads((Path(restored.root) / run_id / "run.json").read_bytes())
+            self.assertEqual((record["junie_model"], record["junie_effort"]), expected[index])
+            self.assertEqual(requested[f"Page{index}"], expected[index])
+
+    def test_invalid_selection_before_dispatch_keeps_queue_and_can_be_cancelled(self):
+        self.manager.limit = 0
+        first, second = self.manager.submit({"action": "run", "unit_ids": ["unit-0", "unit-1"]})["run_ids"]
+        view = self.manager.get(first)
+        queue = self.manager.queue_path.read_bytes()
+        job = self.manager.jobs[first]
+        del job["junie_effort"]
+        original = job.copy()
+        self.manager.limit = 1
+        with patch.object(dashboard, "execute_dashboard_action", return_value={}) as launch:
+            self.manager.start_pending()
+            self.assertEqual(self.manager.row(view)["status"], "queue_blocked")
+            self.assertIn("junie_effort", view.state["message"])
+            self.assertIn("取り消して", view.state["message"])
+            revision = view.revision
+            self.manager.start_pending()
+            self.assertEqual(view.revision, revision)
+            self.assertIsNone(self.manager._queue_retry_at)
+            self.assertEqual(job, original)
+            self.assertEqual(list(self.manager.pending), [first, second])
+            self.assertEqual(self.manager.queue_path.read_bytes(), queue)
+            launch.assert_not_called()
+            self.manager.submit({"action": "cancel-queued", "run_id": first})
+            self.wait_until(lambda: not self.manager.busy)
+            self.assertEqual(launch.call_args.args[2]["run_id"], second)
 
     def test_queue_save_retry_does_not_carry_over_to_new_storage(self):
         self.manager.limit = 0
@@ -663,7 +699,8 @@ class ParallelDashboardTests(HarnessCase):
         new_config = {**self.settings, "run_root": str(new_root)}
         queue = new_root / "dashboard-queue.json"
         queue.write_text(json.dumps({"project_root": self.settings["project_root"], "jobs": [
-            {"action": "run", "run_id": str(uuid.uuid4()), "unit_id": "sample", "operation_id": uuid.uuid4().hex},
+            {"action": "run", "run_id": str(uuid.uuid4()), "unit_id": "sample", "operation_id": uuid.uuid4().hex,
+             "junie_model": None, "junie_effort": None},
         ], "cancelled_conversations": {}, "blocked_conversations": {}}), encoding="utf-8")
         saved_queue = queue.read_bytes()
         replace = Path.replace
@@ -768,7 +805,8 @@ class ParallelDashboardTests(HarnessCase):
         self.manager.new_view(old_id, "unit-0")
         self.manager.results[old_id] = {"status": "previous"}
         run_id, operation = str(uuid.uuid4()), uuid.uuid4().hex
-        job = {"action": "run", "run_id": run_id, "unit_id": "sample", "operation_id": operation}
+        job = {"action": "run", "run_id": run_id, "unit_id": "sample", "operation_id": operation,
+               "junie_model": None, "junie_effort": None}
         queue.write_text(json.dumps({"project_root": self.settings["project_root"], "jobs": [job],
                                      "cancelled_conversations": {}, "blocked_conversations": {}}), encoding="utf-8")
         content = original.decode().replace('worktree_root = "trees"', 'worktree_root = "other-trees"')
