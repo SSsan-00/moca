@@ -113,8 +113,9 @@ class Queue:
 def queue_steps(s, defect=None):
     for unit in ("X", "Y"):
         if unit not in s.submitted:
+            operation = ("first-id", "second-id")[len(s.submitted)]
             yield "accept " + unit, replace(s, submitted=s.submitted + (unit,),
-                                            jobs=s.jobs + ((unit, unit, "waiting"),))
+                                            jobs=s.jobs + ((unit, operation, "waiting"),))
     if s.jobs and all(phase == "waiting" for _, _, phase in s.jobs):
         unit, op, _ = s.jobs[0]
         yield "start mark failed", s
@@ -135,7 +136,8 @@ def queue_steps(s, defect=None):
 
 
 def queue_guard(before, action, s):
-    if any(unit != op for unit, op, _ in s.jobs) or len(s.launched) != len(set(s.launched)):
+    identity = dict(zip(s.submitted, ("first-id", "second-id")))
+    if any(identity[unit] != op for unit, op, _ in s.jobs) or len(s.launched) != len(set(s.launched)):
         return "QUEUE-OPERATION-IDENTITY"
     if action == "restart" and s.jobs != tuple(job for job in before.jobs if job[2] == "waiting"):
         return "QUEUE-RESTORE"

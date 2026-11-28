@@ -220,7 +220,8 @@ class QueueContractTraceTests(unittest.TestCase):
             manager.limit = 0
             runs = manager.submit({"action": "run", "unit_ids": ["X", "Y"]})["run_ids"]
             disk = manager.queue_path.read_bytes()
-            ids = {job["unit_id"]: job["operation_id"] for job in json.loads(disk)["jobs"]}
+            operations = [job["operation_id"] for job in json.loads(disk)["jobs"]]
+            ids = dict(zip(("first-id", "second-id"), operations, strict=True))
             self.assertEqual(len(set(ids.values())), 2)
             model = step(step(Queue(), queue_steps, "accept X"), queue_steps, "accept Y")
 
