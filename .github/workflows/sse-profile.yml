@@ -18,7 +18,7 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: ${{ inputs.expanded && 25 || 12 }}
+    timeout-minutes: 25
     env:
       POWERSHELL_TELEMETRY_OPTOUT: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -26,6 +26,7 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
       MOCA_EXPANDED: ${{ inputs.expanded || false }}
+      MOCA_STORAGE_ONCE: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -184,6 +185,29 @@ jobs:
           }
           $editor | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/editor.json" -Encoding UTF8
 
+          if ($env:MOCA_EXPANDED -eq 'true' -or $env:MOCA_STORAGE_ONCE -eq 'true') {
+            $matrix = [ordered]@{}
+            $baseArgs = @("$root/manager_probe.py", '--events', '64', '--stop-during', '--workspace-load', 'concurrent', '--storage-probe')
+            $cases = @(5,50,100,380,1000 | ForEach-Object {
+              @{name="existing-$_"; parallel='5'; saved="$_"; storage='existing'; writes='0'}
+            })
+            $cases += @(
+              @{name='minimal-1000'; parallel='5'; saved='1000'; storage='minimal'; writes='0'},
+              @{name='rich-1000'; parallel='5'; saved='1000'; storage='rich'; writes='0'},
+              @{name='rich-save-1000'; parallel='5'; saved='1000'; storage='rich'; writes='8'},
+              @{name='existing-single-1000'; parallel='1'; saved='1000'; storage='existing'; writes='0'}
+            )
+            foreach ($case in $cases) {
+              $samples = @(Invoke-Probe ("Stored Run I/O " + $case.name) ($baseArgs + @(
+                '--parallel', $case.parallel, '--saved', $case.saved, '--storage', $case.storage,
+                '--record-writes', $case.writes, '--trials', '21')) 21)
+              $matrix[$case.name] = @($samples | Select-Object -Skip 1)
+            }
+            $matrix['overhead-abba'] = @(Invoke-Probe 'Stored Run probe-cost ABBA' ($baseArgs + @(
+              '--parallel', '5', '--saved', '1000', '--storage', 'existing', '--compare-overhead', '--trials', '20')) 40)
+            $matrix | ConvertTo-Json -Depth 25 | Set-Content -LiteralPath "$out/storage-expanded.json" -Encoding UTF8
+          }
+
           if ($env:MOCA_EXPANDED -eq 'true') {
             $prefix = Join-Path $out 'scroll-abba'
             $paired = Invoke-Probe 'Paired scroll profile' @("$root/latency.py", '--chrome', $chrome, '--runs', '5',
@@ -238,5 +262,6 @@ jobs:
             ${{ runner.temp }}/moca-sse-probe/manager.json
             ${{ runner.temp }}/moca-sse-probe/manager-expanded.json
             ${{ runner.temp }}/moca-sse-probe/storage-smoke.json
+            ${{ runner.temp }}/moca-sse-probe/storage-expanded.json
           if-no-files-found: error
           retention-days: 5
