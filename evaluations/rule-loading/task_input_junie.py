@@ -82,7 +82,7 @@ def collect(variant):
                 rc = junie_cli._run_session(command, root / "unused-completion", token, (),
                                             report_usage=usage, accept_result=replies.append)
             record["exit"] = rc
-            record["passed"] = len(replies) == 1 and json.loads(replies[0]) == EXPECTED
+            record["passed"] = rc == 0 and len(replies) == 1 and json.loads(replies[0]) == EXPECTED
         except (Exception, KeyboardInterrupt) as exc:
             record.update(passed=False, error=type(exc).__name__)
         finally:
