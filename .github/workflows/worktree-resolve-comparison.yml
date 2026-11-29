@@ -1,0 +1,155 @@
+name: Worktree lexical Path candidate A/B
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/worktree-resolve-comparison.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    name: Windows path comparison (${{ matrix.fixture }}, Python ${{ matrix.python }})
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {fixture: existing-5, saved: 5, parallel: 5, storage: existing, writes: 0, python: "3.13", probe: true}
+          - {fixture: existing-50, saved: 50, parallel: 5, storage: existing, writes: 0, python: "3.13", probe: true}
+          - {fixture: existing-100, saved: 100, parallel: 5, storage: existing, writes: 0, python: "3.13", probe: true}
+          - {fixture: existing-380, saved: 380, parallel: 5, storage: existing, writes: 0, python: "3.13", probe: true}
+          - {fixture: existing-1000, saved: 1000, parallel: 5, storage: existing, writes: 0, python: "3.13", probe: true}
+          - {fixture: existing-1000-plain, saved: 1000, parallel: 5, storage: existing, writes: 0, python: "3.13", probe: false}
+          - {fixture: existing-1000-single, saved: 1000, parallel: 1, storage: existing, writes: 0, python: "3.13", probe: true}
+          - {fixture: minimal-1000, saved: 1000, parallel: 5, storage: minimal, writes: 0, python: "3.13", probe: true}
+          - {fixture: rich-save-1000, saved: 1000, parallel: 5, storage: rich, writes: 8, python: "3.13", probe: true}
+          - {fixture: existing-1000-py311, saved: 1000, parallel: 5, storage: existing, writes: 0, python: "3.11", probe: true}
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      GCM_TELEMETRY_DISABLED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUTF8: "1"
+      MOCA_BASE: ${{ github.event.pull_request.base.sha }}
+      MOCA_CANDIDATE: ${{ github.event.pull_request.head.sha }}
+      MOCA_SAVED: ${{ matrix.saved }}
+      MOCA_PARALLEL: ${{ matrix.parallel }}
+      MOCA_STORAGE: ${{ matrix.storage }}
+      MOCA_WRITES: ${{ matrix.writes }}
+      MOCA_PROBE: ${{ matrix.probe }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e .
+
+      - name: Verify revisions and restrict probe processes to loopback
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'The comparison requires a disposable GitHub-hosted Windows runner.'
+          }
+          if ($env:MOCA_BASE -ne '8ff32bf2595f913e467bc5b6cf7e738690f7cc3e') {
+            throw 'The probe needs the recorded baseline revision.'
+          }
+          $base = Join-Path $env:RUNNER_TEMP 'baseline'
+          git worktree add --detach $base $env:MOCA_BASE
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the baseline.' }
+          $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ((Get-Service -Name MpsSvc).Status -ne 'Running' -or $profiles.Count -ne 3 -or
+              @($profiles | Where-Object Enabled -ne 'True').Count) {
+            throw 'The Windows firewall must be active on every network profile.'
+          }
+          $programs = @((Get-Command python).Source, (Get-Command git).Source)
+          $otherThanLoopback = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          $i = 0
+          foreach ($program in $programs) {
+            $name = 'MoCA-path-probe-egress-' + $i
+            $i++
+            $rule = @{Name=$name; DisplayName=$name; Program=$program; Enabled='True'; Profile='Any'
+              Direction='Outbound'; Action='Block'; RemoteAddress=$otherThanLoopback}
+            New-NetFirewallRule @rule | Out-Null
+            $active = Get-NetFirewallRule -Name $name -PolicyStore ActiveStore
+            $activeProgram = [Environment]::ExpandEnvironmentVariables(($active | Get-NetFirewallApplicationFilter).Program)
+            if ($active.PrimaryStatus -ne 'OK' -or $active.Enabled -ne 'True' -or $active.Action -ne 'Block' -or
+                $active.Direction -ne 'Outbound' -or $activeProgram -ne $program) {
+              throw 'A required outbound block is not effective.'
+            }
+          }
+
+      - name: Run the same synthetic fixture against both implementations on this runner
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'resolve-comparison'
+          New-Item -Path $out -ItemType Directory | Out-Null
+          $candidate = (Get-Location).Path
+          $source = @{'A' = (Join-Path $env:RUNNER_TEMP 'baseline' 'src'); 'B' = (Join-Path $candidate 'src')}
+          $probe = 'evaluations/dashboard-sse/manager_probe.py'
+          $probeArgs = @('-B', $probe, '--parallel', $env:MOCA_PARALLEL, '--saved', $env:MOCA_SAVED,
+            '--storage', $env:MOCA_STORAGE, '--record-writes', $env:MOCA_WRITES, '--events', '64',
+            '--payload', '384', '--pace-ms', '12', '--stop-during', '--workspace-load', 'concurrent')
+          if ($env:MOCA_PROBE -eq 'true') { $probeArgs += '--storage-probe' } else { $probeArgs += '--no-probe' }
+          @{base=$env:MOCA_BASE; candidate=$env:MOCA_CANDIDATE; tested=(git rev-parse HEAD);
+            runner=$env:RUNNER_OS; image=$env:ImageVersion; os=[System.Environment]::OSVersion.VersionString;
+            cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name);
+            python=(python --version); saved=$env:MOCA_SAVED; parallel=$env:MOCA_PARALLEL;
+            storage=$env:MOCA_STORAGE; writes=$env:MOCA_WRITES; instrumented=$env:MOCA_PROBE} |
+            ConvertTo-Json | Set-Content -LiteralPath "$out/environment.json" -Encoding utf8
+          foreach ($version in @('A', 'B')) {
+            $env:PYTHONPATH = $source[$version]
+            python -B -c "from pathlib import Path; from os import environ; from migration_harness.runs import run_records; assert Path(run_records.__file__).is_relative_to(Path(environ['PYTHONPATH']))"
+            if ($LASTEXITCODE -ne 0) { throw "Wrong source version: $version." }
+            python -B -m unittest tests.runs.test_workspace_list_cache tests.runs.test_saved_run_schema
+            if ($LASTEXITCODE -ne 0) { throw "Path/reload regression on $version." }
+          }
+          $expected = ('32,' + ('64,' * ([int]$env:MOCA_PARALLEL - 1))).TrimEnd(',')
+          function Invoke-Comparison([string]$Version, [int]$Trials, [bool]$Warmup = $false) {
+            $env:PYTHONPATH = $source[$Version]
+            $PSNativeCommandUseErrorActionPreference = $false
+            $log = & python @probeArgs --trials $Trials 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              $last = $log | ForEach-Object { "$_" } | Where-Object { $_ -match '^[A-Za-z]+Error: [^\\/]+$' } |
+                Select-Object -Last 1
+              throw "Synthetic comparison $Version failed. $last"
+            }
+            $rawRows = @($log | ForEach-Object { "$_" } | Where-Object { $_.StartsWith('{') })
+            if ($rawRows.Count -ne $Trials) { throw "Invalid trial count for $Version." }
+            foreach ($raw in $rawRows) {
+              $row = ConvertFrom-Json -InputObject $raw -AsHashtable -Depth 50
+              if (($row.emitted -join ',') -ne $expected -or
+                  @($row.streams | Where-Object { $_.unattributedGaps -ne 0 -or $_.confirmedRetentionGaps -ne 0 -or -not $_.sawStop }).Count -ne 0) {
+                throw "Synthetic comparison $Version did not preserve path revalidation and stop/SSE checks."
+              }
+              if ($env:MOCA_PROBE -eq 'true' -and
+                  ($row.workspaceWarm.scanCalls.resolveWorktreeRoot -ne [int]$env:MOCA_SAVED -or
+                  $row.workspaceWarm.scanCalls.resolveWorktree -ne [int]$env:MOCA_SAVED)) {
+                throw "Synthetic comparison $Version did not revalidate each saved worktree."
+              }
+              if (-not $Warmup) {
+                $entry = @{version=$Version; block=$block; result=$row} | ConvertTo-Json -Compress -Depth 45
+                Add-Content -LiteralPath "$out/trials.jsonl" -Value $entry -Encoding utf8
+              }
+            }
+          }
+          Invoke-Comparison A 1 $true
+          Invoke-Comparison B 1 $true
+          $block = 0
+          foreach ($version in @('A','B','B','A','B','A','A','B')) {
+            $block++
+            Invoke-Comparison $version 5
+            Write-Host "Block $block ($version) complete."
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: resolve-comparison-${{ matrix.fixture }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/resolve-comparison/
+          if-no-files-found: error
+          retention-days: 10
