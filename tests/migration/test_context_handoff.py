@@ -434,6 +434,16 @@ class ContextHandoffTests(unittest.TestCase):
         matching = handoff_prompt(self.run, self.root, self.targets, record, repair_scope=first)
         self.assertIn("same-diagnosis resolution", matching)
         self.assertNotIn(original, matching)
+        elsewhere = handoff_prompt(self.run, self.root, self.targets, record, repair_scope=second)
+        self.assertNotIn("same-diagnosis resolution", elsewhere)
+        self.assertNotIn(original, elsewhere)
+        self.assertEqual({generic: "current", legacy: "needs_review"},
+                         {row["id"]: row["state"] for row in unresolved_junie_memos(
+                             self.run, self.root, self.targets, record)})
+        self.target.write_text("class Demo { bool Changed = true; }", encoding="utf-8")
+        changed = handoff_prompt(self.run, self.root, self.targets, record, repair_scope=second)
+        self.assertIn(original, changed)
+        self.assertNotIn("same-diagnosis resolution", changed)
 
 
 class RepairMemoLifecycleTests(SavedRunFixture):

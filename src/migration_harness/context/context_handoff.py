@@ -355,13 +355,15 @@ def _junie_memo_rows(run_path, target_root, targets, record, through, repair_sco
         return digest is not None and row["source_sha256"] == digest
 
     def current_version(row):
-        return _matches_repair(row, repair_scope) and all(row.get(k) == v for k, v in version.items())
+        return all(row.get(k) == v for k, v in version.items())
 
     by_id = {row["id"]: (position, row) for position, row in enumerate(rows)}
     superseded = set()
     for position, row in enumerate(rows):
         predecessor = row.get("supersedes")
-        if not predecessor or not current_version(row) or not current_evidence(row):
+        # Reconcile resolutions in their own verified scope, even when another scope is active.
+        if (not predecessor or not _matches_repair(row, row.get("repair_context_sha256"))
+                or not current_version(row) or not current_evidence(row)):
             continue
         while predecessor in by_id and predecessor not in superseded:
             prior_position, prior = by_id[predecessor]
@@ -374,7 +376,7 @@ def _junie_memo_rows(run_path, target_root, targets, record, through, repair_sco
     for row in reversed(rows):
         if row["id"] in superseded:
             continue
-        if not current_version(row):
+        if not _matches_repair(row, repair_scope) or not current_version(row):
             if row["kind"] != "decision":
                 stale.append(row)
             continue
