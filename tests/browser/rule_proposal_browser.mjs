@@ -27,7 +27,7 @@ export async function checkRuleProposalAdoption({evaluate, wait, field, change, 
     const reads = await evaluate("ruleProposalIO.drafts.length");
     await change("rules-drafts", draftId);
     await wait("ruleProposalIO.drafts.length > " + reads);
-    assert.deepEqual(await evaluate("ruleProposalIO.drafts.at(-1)"), {id: draftId, revision});
+    assert.deepEqual(await evaluate("ruleProposalIO.drafts.at(-1)"), {status: 200, id: draftId, revision});
     await wait("!" + field("rules-draft") + ".hidden && !" + field(accept) + ".disabled && " +
       field("rules-proposal-text") + ".textContent === " + JSON.stringify(proposal));
     if (await value(source) !== selected) {
@@ -53,8 +53,8 @@ export async function checkRuleProposalAdoption({evaluate, wait, field, change, 
     window.fetch = async (url, options) => {
       const response = await original(url, options);
       if (url === "rule-workspace?" + new URLSearchParams({id: draftId})) {
-        const {id, revision} = await response.clone().json();
-        io.drafts.push({id, revision});
+        const {id, revision} = response.ok ? await response.clone().json() : {};
+        io.drafts.push({status: response.status, id, revision});
       }
       if (url === "rule-workspace" && options?.body && JSON.parse(options.body).action === "accept") {
         io.accepts.push({revision: JSON.parse(options.body).revision, status: response.status});
