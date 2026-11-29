@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 from migration_harness import workflow
 from migration_harness.errors import CheckerRepairBlocked
+from migration_harness.execution import ExecutionControl, control_scope
 from migration_harness.junie import junie_cli
+from migration_harness.junie.acp_permissions import ReadRefused
 from migration_harness.rules import detail_recheck, rule_materials
 from migration_harness.runs.editor_queue import add_prompt, editor_queue
 from tests.support.fixtures import SavedRunFixture, stub_syntax_diagnostics
@@ -69,6 +71,13 @@ class DetailRecheckTests(SavedRunFixture):
         self.assertEqual(sha256((self.agent / index[self.binding]["file"]).read_bytes()).hexdigest(), index[self.binding]["sha256"])
         lines = (self.agent / index[self.binding]["file"]).read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[index[self.binding]["file_lines"] - 1], self.exception)
+        if reads := junie_cli.reference_read_scope.get():
+            pinned_index = reads.read({"path": str(self.detail_dir / "index.json"), "line": 2, "limit": 1})
+            self.assertIn(self.binding, pinned_index)
+            self.assertEqual(reads.read({"path": str(self.detail_dir / self.binding),
+                                         "line": index[self.binding]["file_lines"], "limit": 1}), self.exception)
+            with self.assertRaisesRegex(ReadRefused, "target_not_pinned"):
+                reads.read({"path": str(self.detail_dir / self.excluded), "line": 1, "limit": 1})
         self.assertIn('"dry"', (self.agent / self.other.name).read_text(encoding="utf-8"))
         self.assertIn("paired target", (self.detail_dir.parent / "shared.md").read_text(encoding="utf-8"))
 
@@ -82,8 +91,10 @@ class DetailRecheckTests(SavedRunFixture):
     def test_checker_repair_reaches_pinned_exception_without_reselecting(self):
         live = Path(self.config["project_root"]) / "bind.md"
         live.write_text("Unapproved live edit; use the wrong boundary.\n", encoding="utf-8")
+        self.config["junie_pinned_reference_reads"] = True
+        control = ExecutionControl(on_activity=lambda _: None, on_junie_request=lambda _: None)
         commands, _ = self.mock_commands(("dotnet", 0, b"ok"), ("check", 0, b""))
-        with commands, patch.object(junie_cli, "run_interactive", side_effect=self.repair) as junie:
+        with commands, control_scope(control), patch.object(junie_cli, "run_interactive", side_effect=self.repair) as junie:
             result = workflow.resume_with_junie(self.config, self.run_id, checker_instruction="適切な空値の境界を使って")
         self.assertEqual(result["status"], "checker_succeeded")
         junie.assert_called_once()
