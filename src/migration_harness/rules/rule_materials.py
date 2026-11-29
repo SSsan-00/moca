@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from io import StringIO
 from pathlib import Path
 
@@ -42,8 +43,9 @@ def write_rule_files(directory: Path, sources: list[tuple[dict, str]]) -> list[d
     return entries
 
 
-def _target_mentions(targets: tuple[Path, ...]) -> re.Pattern[str] | None:
+def _target_mentions(targets: tuple[Path, ...]) -> Callable[[str], bool]:
     mentions = []
+    literals = set()
     for target in targets:
         path = r"[\\/]".join(re.escape(part) for part in target.parts)
         mentions.append(rf"(?<![\w./\\-]){path}(?![\w/\\-]|\.[\w-])")
@@ -51,7 +53,15 @@ def _target_mentions(targets: tuple[Path, ...]) -> re.Pattern[str] | None:
         name = target.stem.removesuffix(".cshtml")
         if target.suffix == ".cs" and name.isidentifier():
             mentions.append(rf"(?<!\w){re.escape(name)}\.[A-Z]\w*\b")
-    return re.compile("|".join(mentions)) if mentions else None
+            literals.add(name + ".")
+        else:
+            literals.add(target.name)
+    pattern = re.compile("|".join(mentions))
+
+    def matches(text: str) -> bool:
+        return any(literal in text for literal in literals) and pattern.search(text) is not None
+
+    return matches
 
 
 def saved_rule_entries(manifest: dict) -> list[dict]:
@@ -170,21 +180,32 @@ def _inline_rule(entry: dict, body: str) -> str:
     return inline if len(inline) < len(body) else body
 
 
+def _read_rule_material(directory: Path, name: str, versions: dict | None) -> tuple[bytes, str]:
+    content = (directory / name).read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    if versions is not None and versions.get(name) != digest:
+        raise ValueError(f"saved migration material changed or is missing: {name}")
+    return content, digest
+
+
 def render_guidelines(
     directory: Path, manifest: dict, *, targets: tuple[Path, ...] = (), selected: frozenset[str] | None = None,
     supplied_rules: list[dict] | None = None, excluded: frozenset[str] = frozenset(), staged_rules: set[str] | None = None,
 ) -> str:
     required, matched, details = [], [], []
-    mentions = _target_mentions(targets)
+    mentions_target = _target_mentions(targets)
     entries = saved_rule_entries(manifest)
-    if entries and json.loads((directory / "rules.json").read_text(encoding="utf-8")) != entries:
-        raise ValueError("saved rule index differs from manifest; restore the original run materials")
+    versions = manifest.get("materials")
+    if entries:
+        index, _ = _read_rule_material(directory, "rules.json", versions)
+        if json.loads(index.decode("utf-8")) != entries:
+            raise ValueError("saved rule index differs from manifest; restore the original run materials")
     for entry in entries:
         name = entry["file"]
         if not re.fullmatch(r"rule-\d+\.txt", name):
             raise ValueError("invalid saved rule filename")
-        content = (directory / name).read_bytes()
-        if hashlib.sha256(content).hexdigest() != entry["sha256"]:
+        content, digest = _read_rule_material(directory, name, versions)
+        if digest != entry["sha256"]:
             raise ValueError(f"saved rule changed: {name}")
         usage = entry.get("usage", "required")
         if usage == "required":
@@ -197,7 +218,7 @@ def render_guidelines(
                 continue
             if selected is not None and name in selected:
                 selection = "selected"
-            elif mentions and (mentions.search(entry["description"]) or mentions.search(body)):
+            elif targets and (mentions_target(entry["description"]) or mentions_target(body)):
                 selection = "target_match"
             else:
                 if selected is None:
