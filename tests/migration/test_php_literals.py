@@ -1,4 +1,5 @@
 import json
+from itertools import product
 from pathlib import Path
 import runpy
 import shutil
@@ -6,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from migration_harness.context import php_literals
+from migration_harness.context import capsules, php_literals
 
 
 class PhpLiteralTests(unittest.TestCase):
@@ -104,3 +105,30 @@ class PhpLiteralTests(unittest.TestCase):
                     file.write_text(value, encoding="utf-8")
                     with self.assertRaises(ValueError):
                         php_literals.capsule_appends(str(file), "rows")
+
+    def test_prepared_capsule_preserves_literal_rows_inside_matching_fences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = {"project_root": str(root), "max_context_chars": 2000}
+            for width, ending in product((0, 2, 3, 4, 12), ("\n", "\r\n", "\r")):
+                with self.subTest(width=width, ending=ending), tempfile.TemporaryDirectory(dir=root) as run:
+                    source = root / ("legacy`data.php" if width == 12 else "data.php")
+                    unit = {"id": "data", "target": "Table.cs", "targets": ["Table.cs"], "inputs": [
+                        {"path": source.name, "role": "php", "encoding": "utf-8", "start_line": 2,
+                         "end_line": None, "shared": False},
+                    ]}
+                    expected = ["", "日本" + "`" * width, "", "終"]
+                    rows = ["$rows[] = 'outside';", *(f"$rows[] = '{value}';" for value in expected)]
+                    source.write_bytes(ending.join(rows).encode("utf-8"))
+                    prepared = capsules.prepare_context(config, unit, Path(run))
+                    filename, = prepared["context_paths"]
+                    path = Path(filename)
+                    self.assertEqual(php_literals.capsule_appends(path, "rows"), expected)
+                    original = path.read_text(encoding="utf-8")
+                    fence = "`" * max(3, width + 1)
+                    for invalid in (original.replace(f"\n{fence}text\n", "\n"),
+                                    original.replace(f"\n{fence}\n", "\n"),
+                                    original.replace(f"\n{fence}\n", f"\n{fence}`\n")):
+                        path.write_text(invalid, encoding="utf-8")
+                        with self.assertRaises(ValueError):
+                            php_literals.capsule_appends(path, "rows")

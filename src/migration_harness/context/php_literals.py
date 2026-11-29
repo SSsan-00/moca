@@ -138,21 +138,23 @@ the original statements instead of combining uncertain ranges automatically.
     headings = list(re.finditer(r"(?m)^## .*", text))
     excerpts = []
     for index, heading in enumerate(headings):
-        match = re.fullmatch(r"## php — \x60[^\x60]+\x60 lines (\d+)-(\d+)", heading[0])
+        match = re.fullmatch(r"## php — `.+` lines (\d+)-(\d+)", heading[0])
         if match:
             end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
             excerpts.append((int(match[1]), int(match[2]), text[heading.end():end]))
     if len(excerpts) != 1:
         raise ValueError("expected exactly one complete PHP line excerpt; do not use boundary context")
     first, last, source = excerpts[0]
+    lines = source.strip("\n").split("\n")
+    opening = re.fullmatch(r"(`{3,})text", lines[0])
+    if opening is None or lines[-1] != opening[1]:
+        raise ValueError("expected matching fences around the complete PHP excerpt")
+    if len(lines) - 2 != last - first + 1:
+        raise ValueError("PHP excerpt has missing or extra source rows")
     statements = []
-    for line in source.split("\n"):
-        if line in {"", "```text", "```"}:
-            continue
+    for number, line in enumerate(lines[1:-1], first):
         row = re.fullmatch(r"\s*(\d+) \| (.*)", line)
-        if row is None or int(row[1]) != first + len(statements) or int(row[1]) > last:
+        if row is None or int(row[1]) != number:
             raise ValueError("incomplete, sliced or out-of-order PHP source row")
         statements.append(row[2])
-    if first + len(statements) != last + 1:
-        raise ValueError("PHP excerpt is missing source rows")
     return extract_appends(statements, variable)
