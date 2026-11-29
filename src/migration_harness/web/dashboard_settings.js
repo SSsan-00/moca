@@ -128,7 +128,7 @@ function bindSettingsMaterials(getForm, newDraft, changeMaterials) {
       input.autocomplete = "off";
       input.spellcheck = false;
       input.placeholder = {
-        migration_rules: "例：docs/migration/common.md",
+        migration_rules: "例：common.md または C:/migration/rules/common.md",
         reference_php: "例：docs/migration/examples/orders/orders.php",
         reference_csharp: "例：docs/migration/examples/orders/Orders.cshtml.cs",
         reference_razor: "例：docs/migration/examples/orders/Orders.cshtml",

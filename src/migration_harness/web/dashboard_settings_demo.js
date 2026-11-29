@@ -184,7 +184,7 @@ draft_imports = ["C:/migration/draft/Orders.cshtml", "C:/migration/draft/Orders.
       const scripts = blocks.findIndex(block => /^\s*\[scripts\]/.test(block));
       const checker = findTable("checker");
       return {content: updated, form: {
-        project: Object.fromEntries(["root", "worktree_root", "run_root", "base_ref", "max_context_chars"].map(key =>
+        project: Object.fromEntries(["root", "worktree_root", "run_root", "base_ref", "max_context_chars", "rule_root"].map(key =>
           [key, read(findTable("project"), key)])),
         build: {project: read(findTable("build"), "project") ?? ""},
         checker: {

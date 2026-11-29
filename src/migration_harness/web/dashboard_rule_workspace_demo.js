@@ -3,7 +3,8 @@
 
   const original = "# 注文ステータス\n- 確定済みの注文は取り消せない。\n";
   const addition = "- ただし決済前は、担当者が理由を記録した場合に限り取り消せる。\n";
-  const file = {source: "orders", name: "orders.md", text: original, usage: "required", description: ""};
+  let registered = [{source: "orders", name: "orders.md", text: original, usage: "required", description: ""}];
+  let registeredPreview = {name: "orders.md", text: original};
   const drafts = new Map();
   let sequence = 0;
   let pendingTurn;
@@ -62,7 +63,7 @@
   }
 
   window.harnessRuleWorkspaceDemo = (query, action) => {
-    if (!action && query?.registered === "1") return {registered: {name: file.name, text: file.text}};
+    if (!action && query?.registered === "1") return {registered: {...registeredPreview}};
     if (!action && !query?.id) {
       const available = [...drafts.values()].filter(draft => !draft.applied)
         .map(draft => ({id: draft.id, files: draft.files.length}));
@@ -77,7 +78,8 @@
     if (action?.action === "start") {
       if (stopError || pendingTurn) throw Error(stopError || "先に相談を停止してください。");
       const id = "demo-" + String(++sequence).padStart(3, "0");
-      const draft = {id, revision: 0, applied: false, files: [{...file}], messages: [], unresolved: []};
+      const draft = {id, revision: 0, applied: false, baseline: registered,
+        files: registered.map(item => ({...item})), messages: [], unresolved: []};
       drafts.set(id, draft);
       return snapshot(draft);
     }
@@ -97,6 +99,9 @@
       return snapshot(draft);
     }
     if (stopError || pendingTurn) throw Error(stopError || "相談が終わってから操作してください。");
+    if (["preview", "apply"].includes(action.action) && draft.baseline !== registered) {
+      throw Error("登録済みのルールが更新されました。新しい下書きに取り込み直してください。");
+    }
 
     let acceptedEdit;
     switch (action.action) {
@@ -104,7 +109,8 @@
         if (entry) entry.text = action.text;
         else {
           if (!action.name?.trim()) throw Error("ファイル名を入力してください。");
-          draft.files.push({...file, source: "file-" + draft.revision, name: action.name, text: action.text});
+          draft.files.push({source: `${draft.id}-${draft.revision}`, name: action.name, text: action.text,
+            usage: "required", description: ""});
         }
         acceptedEdit = {id: action.save_id, source: entry?.source ?? draft.files.at(-1).source};
         break;
@@ -129,17 +135,22 @@
         }
         break;
       case "preview": {
-        const rules = draft.files.map(item => ({
-          destination: "rules/generated/" + item.name,
-          usage: item.usage,
-          description: item.description,
-          parts: [{source: item.source, start: 1, end: Math.max(1, item.text.trimEnd().split("\n").length)}],
-        }));
-        const toml = item => "[[project.migration_rules]]\npath = " + JSON.stringify(item.destination)
-          + "\nusage = " + JSON.stringify(item.usage);
+        const baseline = new Map(draft.baseline.map(item => [item.source, item]));
+        const generated = `.rule-workspace/${draft.id}/published/generated/`;
+        const part = item => ({source: item.source, start: 1, end: Math.max(1, item.text.trimEnd().split("\n").length)});
+        const rules = [{destination: generated + "Agent.md", usage: "required", description: "",
+          parts: draft.files.filter(item => item.usage === "required").map(part)}];
+        for (const [index, item] of draft.files.entries()) {
+          if (item.usage === "reference") rules.push({
+            destination: generated + "details/rule-" + String(index + 1).padStart(4, "0") + ".md",
+            usage: item.usage, description: item.description, parts: [part(item)],
+          });
+        }
+        const toml = rule => "[[project.migration_rules]]\npath = " + JSON.stringify(rule.destination)
+          + "\nusage = " + JSON.stringify(rule.usage) + (rule.description ? "\ndescription = " + JSON.stringify(rule.description) : "");
         draft.preview = {
           token: String(draft.revision),
-          text_diff: draft.files.map(item => diffFile(item.source === "orders" ? original : "", item.text, item.name)).join(""),
+          text_diff: draft.files.map(item => diffFile(baseline.get(item.source)?.text || "", item.text, item.name)).join(""),
           toml_diff: rules.map(toml).join("\n\n"),
           rules,
         };
@@ -147,8 +158,11 @@
       }
       case "apply":
         if (!draft.preview || action.preview !== draft.preview.token || !action.confirmed) {
-          throw Error("差分を確認し、チェックを入れてください。");
+          throw Error("差分を確認してから適用してください。");
         }
+        registered = draft.files;
+        registeredPreview = {name: "Agent.md", text: ["# 必須の移行ルール",
+          ...registered.filter(item => item.usage === "required").map(item => item.text)].join("\n\n")};
         draft.applied = true;
         break;
       default:

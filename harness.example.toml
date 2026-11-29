@@ -11,7 +11,9 @@ max_context_chars = 250000
 
 # 必須ルールは全文をJunie起動時の指示に渡す。詳細・例と参考実装は必要な範囲を読む。
 # ルールと参考実装は全行を読み込む。参考実装は元PHPの直後に対応するC#／Razorを並べる。
-# ファイルはアプリルートからの相対パス、または外部ファイルの絶対パス。
+# ルールフォルダーは絶対パス、または設定ファイルからの相対パスで指定する。
+# rule_root = "C:/migration/rules"
+# ルールファイルの相対パスは rule_root が基準。省略時はアプリルート。絶対パスも指定できる。
 # [[project.migration_rules]]
 # path = "docs/migration-rules.md"
 # usage = "required" # 省略時も必須事項。本文を省略せず毎回適用する。
@@ -21,6 +23,7 @@ max_context_chars = 250000
 # usage = "reference"
 # description = "Razor画面を移行・修正するときに読む、画面表示の詳細と例"
 #
+# 参考実装はアプリルートからの相対パス、または絶対パス。
 # [[project.references]]
 # role = "reference_php"
 # path = "docs/examples/menu/menu.php"
