@@ -68,6 +68,7 @@ def inspect_context(run_path: Path, through: int | None = None) -> dict[str, Any
 
 def _inspect_manifest(
     manifest: dict[str, Any], through: int | None, sources: list[dict[str, Any]],
+    *, query: str | None = None,
 ) -> dict[str, Any]:
     index = manifest.get("syntax_boundaries", {})
     future_ends: dict[str, dict[int, int]] = {}
@@ -96,6 +97,7 @@ def _inspect_manifest(
                 {**name, "relationship": "lexical-only"}
                 for name in names if isinstance(name, dict)
                 and isinstance(name.get("name"), str)
+                and (query is None or name["name"].casefold() == query)
                 and type(name.get("start_line")) is int and type(name.get("end_line")) is int
                 and 0 < name["start_line"] <= name["end_line"]
                 and _covers(coverage, name["start_line"], name["end_line"])
@@ -111,12 +113,12 @@ def find_feature(run_path: Path, name: str, through: int | None = None) -> dict[
         raise ValueError("feature requires a non-empty input symbol or named PHP function")
     capsule, manifest = load_capsule_manifest(run_path)
     sources = _catalog(manifest, through)
-    result = _inspect_manifest(manifest, through, sources)
+    result = _inspect_manifest(manifest, through, sources, query=query)
     pinned = {source["path"]: source for source in sources}
     matches: list[dict[str, Any]] = []
     for source in result["sources"]:
         declarations = [row for row in source["ranges"] if row.get("symbol", "").casefold() == query]
-        lexical = [row for row in source["functions"] if row["name"].casefold() == query]
+        lexical = source["functions"]
         if not declarations and not lexical:
             continue
         data = read_pinned_php(capsule, pinned[source["path"]])
