@@ -83,18 +83,20 @@ $env:PYTHONPATH = (Resolve-Path .\src).Path
 $bench = 'evaluations/dashboard-sse'
 python -B "$bench/latency.py" --runs 5 --events 64 --condition shared --tab progress --scroll tail --trials 20 --output "$env:TEMP/moca-paced"
 python -B "$bench/summarize.py" "$env:TEMP/moca-paced"
+python -B "$bench/latency.py" --runs 5 --events 320 --detail-copies 256 --compare-scroll --trials 20 --trace --output "$env:TEMP/moca-scroll-abba"
+python -B "$bench/summarize.py" "$env:TEMP/moca-scroll-abba"
 python -B "$bench/manager_probe.py" --parallel 5 --saved 380 --events 64 --pace-ms 12 --trials 20
 python -B "$bench/editor_probe.py" --lines 100 1000 5000 20000 --trials 20
 python -B "$bench/history_window.py"
 ```
 
-* **ログとDOM**: `--runs 1|5`、`--events 64|320|1000`、`--condition independent|shared`、`--tab progress|runs|editor`、`--scroll tail|history`、`--detail-copies 0|32|256`、`--pace-ms 0|12|40` を一つずつ比較。先頭の1試行はウォームアップで、ページ側の分布から除外します。100件超の負荷では送出・受信・保持件数を区別し、欠落があれば報告します。欠落したサンプルを「高速」とは判断しません。
+* **ログとDOM**: `--runs 1|5`、`--events 64|320|1000`、`--condition independent|shared`、`--tab progress|runs|editor`、`--scroll tail|history`、`--detail-copies 0|32|256`、`--pace-ms 0|12|40` を一つずつ比較。先頭の1試行はウォームアップで、ページ側の分布から除外します。`--compare-scroll` の場合は両モードを一度ずつウォームアップし、ABBA順でモードごとに `--trials` 回集計します（偶数、進捗タブ限定）。100件超の負荷では送出・受信・保持件数を区別し、欠落があれば報告します。欠落したサンプルを「高速」とは判断しません。
 * **観測負荷**: 同じ条件の `--light`（ページの開始・終了だけ。サーバーの詳細プローブなし）と通常計測を、別々の出力先で ABBA 順に実行。追加で `--trace` を使う場合も別集計にします。試行ごとの p50、20試行以上で p95、100以上で p99 を表示。イベントが100件あっても試行が1回なら試行のp99は出しません。CDPのDurationは秒、独自区間はmsです。
 * **実マネージャー**: `--saved 5|50|100|380|1000` を比較し、`--parallel 1|5`、`--pace-ms 0`（バースト）、`--slow-ms 10`（受信側だけ遅延）、`--payload 4096` を別々に変更。JSONLに冷間／温間一覧、ファイル照会、確認・停止応答、SSE受信順・総数、PythonプロセスCPUなどを出力します。`--no-probe` が詳細ロック計測の対照。#320 の保存・走査・キャッシュ変更はここでは行いません。
 * **Run切替**: 各サイズで新規ブラウザプロファイルを使い、初回と再訪を混ぜません。任意の `MOCA_EDITOR_TRACE_DIR` を空の一時ディレクトリに設定すると、5秒以上の切替で集約用のタイムラインを残せます。エディタ診断／モデル一覧はスタブで、SDK実行や実モデル応答の時間は含みません。
 * **ローカル成果物**: `<prefix>.browser.json` と `<prefix>.server.json` は同一実行のペアで扱います。後者のサマリーは初期化・ウォームアップ・終了時を含みます。Run単位比較は前者の試行から対応するイベントを選んでください。件数が多い条件は1実行の試行数を減らしてファイルを分けます。一時ファイルをリポジトリへ追加しません。
 
-## 確かめられたことと限界
+## 初回PR #355の計測結果と限界
 
 基準は `cb72ec664657071ceedb62355a1695dad193b38f`。Windowsの既知時間対照で、JSON化 7 ms・write 9 ms・flush 4 ms・発行待ち13 msが別々に回収でき、入れ子の保持11 msを二重計上しないことを確認しました。同じ実SSEハンドラに20／100／137件を与えたプローブ有無の比較では出力バイトが完全一致し、137件時は最新100件のみでした。ページ時計の制御テストではハンドラ終了17 ms、HTTP本文受信24 ms、2回目のrAF 52 msを別々に観測。これらは **計測器の対照値** で、本番の性能値ではありません。
 

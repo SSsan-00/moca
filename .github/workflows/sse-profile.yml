@@ -124,12 +124,12 @@ jobs:
           if ($mixed.trials -ne 1 -or $mixed.eventsObserved -ne 64 -or $mixed.missing -ne 0) {
             throw 'Expected all 64 events in the measured browser trial.'
           }
-          function Write-LatencySummary([string]$Prefix, [string]$Summary) {
+          function Write-LatencySummary([string]$Prefix, [string]$Summary, [int]$Expected = 1) {
             $json = & python -B "$root/summarize.py" $Prefix
             if ($LASTEXITCODE -ne 0) { throw 'Invalid browser/server timing artifacts.' }
             $data = ConvertFrom-Json -InputObject ($json -join [Environment]::NewLine) -Depth 50
             $correlation = $data.socketWriteEndToBrowserStartMs
-            if ($data.handlerMs.n -lt 1 -or $data.pageTrialMs.requestToSecondFrame.n -ne 1 -or
+            if ($data.handlerMs.n -lt 1 -or $data.pageTrialMs.requestToSecondFrame.n -ne $Expected -or
                 $correlation.lower.n -lt 1 -or $correlation.lower.n -ne $correlation.upper.n) {
               throw 'Missing browser handling, frame opportunity, or correlated server writes.'
             }
@@ -182,7 +182,7 @@ jobs:
             if ($paired.trials -ne 40 -or $paired.eventsObserved -ne 12800 -or $paired.missing -ne 0) {
               throw 'Paired Chrome scroll trials did not retain every expected event.'
             }
-            Write-LatencySummary $prefix "$out/scroll-abba.summary.json"
+            Write-LatencySummary $prefix "$out/scroll-abba.summary.json" 40
           }
 
           if ($env:MOCA_EXPANDED -eq 'true') {
