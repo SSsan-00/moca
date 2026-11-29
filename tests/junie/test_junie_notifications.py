@@ -5,14 +5,18 @@ import unittest
 from contextlib import redirect_stdout
 from threading import Thread
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree.ElementTree import fromstring
 
+from migration_harness.errors import CheckerRepairBlocked
+from migration_harness.web import dashboard
 from migration_harness.web.dashboard import Dashboard
 from migration_harness.junie.junie_notifications import JunieNotifications, RequestKey, RunNotice, WindowsToast, answer_pending, notification_settings, pending_requests, run_notice, toast_xml
+
+from tests.support.fixtures import SavedRunFixture
 
 
 class JunieRequestTests(unittest.TestCase):
@@ -337,3 +341,35 @@ class JunieNotificationTests(unittest.TestCase):
                       {"milestone_after_seconds": True}, {"milestone_after_seconds": -1}, {"unknown": True}):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 notification_settings(value)
+
+
+class DashboardNotificationTests(SavedRunFixture):
+    def test_checker_operator_question_emits_one_review_notice_but_other_stops_keep_their_kind(self):
+        question = "Choose a synthetic display mode."
+        for reason, saved_question, status, exception, expected in (
+            ("operator_confirmation", question, "checker_needs_review",
+             CheckerRepairBlocked("operator_confirmation", question), "review"),
+            ("operator_confirmation", "", "checker_needs_review",
+             CheckerRepairBlocked("operator_confirmation", question), "failed"),
+            ("operator_confirmation", "   ", "checker_needs_review",
+             CheckerRepairBlocked("operator_confirmation", question), "failed"),
+            ("operator_confirmation", question, "checker_failed",
+             CheckerRepairBlocked("operator_confirmation", question), "failed"),
+            ("operator_confirmation", question, "checker_needs_review",
+             TimeoutError("synthetic timeout with a previous question"), "failed"),
+            ("unexpected_changes", question, "checker_needs_review",
+             CheckerRepairBlocked("unexpected_changes", "changes outside repair targets"), "failed"),
+            ("repair_interrupted", question, "checker_needs_review", KeyboardInterrupt(), None),
+        ):
+            with self.subTest(reason=reason, saved_question=saved_question, status=status, exception=type(exception)):
+                record = self.record()
+                record.pop("last_stop", None)
+                record.update(status=status, operator_question=saved_question, checker_review_reason=reason)
+                self.save_record(record)
+                view = Dashboard()
+                view.observe(record)
+                view.notifications = Mock()
+                with patch.object(dashboard, "resume_with_junie", side_effect=exception):
+                    dashboard.execute_dashboard_action(view, self.config, {"action": "resume", "run_id": self.run_id})
+                notice = RunNotice(self.run_id, status, expected) if expected else None
+                view.notifications.post.assert_called_once_with(notice)
