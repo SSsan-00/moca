@@ -18,27 +18,67 @@ function editorActions({evaluate, click, sourceEditor, run}) {
   };
 }
 
-function observeEditorReceipts(evaluate) {
+export function observeEditorReceipts(evaluate) {
   return evaluate("(" + function () {
     const fetchReal = window.fetch.bind(window);
-    const observed = window.editorReceipts = {saves: [], polls: [], restore: () => { window.fetch = fetchReal; }};
+    const observed = window.editorReceipts = {saves: [], attempts: [], polls: [], restore: () => { window.fetch = fetchReal; }};
     window.fetch = async (route, options) => {
-      const response = await fetchReal(route, options);
-      const body = options?.body && JSON.parse(options.body);
-      if (route === "editor" && body?.kind === "save") {
-        observed.saves.push({body, status: response.status, result: response.ok ? await response.clone().json() : null});
-        if (response.ok && observed.dropResponse) {
-          observed.dropResponse = false;
-          throw new TypeError("fixture dropped successful editor response");
+      const body = route === "editor" && options?.body && JSON.parse(options.body);
+      if (body?.kind === "save") {
+        const attempt = {run: body.run_id, target: body.target, phase: "request", started: performance.now()};
+        observed.attempts.push(attempt);
+        try {
+          const response = await fetchReal(route, options);
+          Object.assign(attempt, {phase: "headers", status: response.status, headers: performance.now()});
+          const result = response.ok ? await response.clone().json() : null;
+          observed.saves.push({body, status: response.status, result});
+          Object.assign(attempt, {phase: "receipt", finished: performance.now(),
+            version: result?.content_version, queued: result?.queued, editStatus: result?.edit?.status});
+          if (response.ok && observed.dropResponse) {
+            observed.dropResponse = false;
+            attempt.phase = "fixture-dropped";
+            throw new TypeError("fixture dropped successful editor response");
+          }
+          return response;
+        } catch (error) {
+          attempt.failure = error.name;
+          throw error;
         }
       }
-      if (typeof route === "string" && route.startsWith("editor?") && options?.cache === "no-store" && response.ok) {
-        const data = await response.clone().json();
-        if (data.accepted_save_id || (data.edit === null && data.content)) observed.polls.push(data);
+      const polling = typeof route === "string" && route.startsWith("editor?") && options?.cache === "no-store";
+      const poll = polling ? observed.lastPoll = {phase: "request", started: performance.now()} : null;
+      const response = await fetchReal(route, options);
+      if (poll) {
+        Object.assign(poll, {phase: "headers", status: response.status, headers: performance.now()});
+        if (response.ok) {
+          const data = await response.clone().json();
+          Object.assign(poll, {phase: "receipt", run: data.run_id, target: data.target,
+            unchanged: data.unchanged, queued: data.queued, canSave: data.can_save, version: data.content_version});
+          if (data.accepted_save_id || (data.edit === null && data.content)) observed.polls.push(data);
+        }
       }
       return response;
     };
   }.toString() + ")()");
+}
+
+export async function firstMergedEditorSave({evaluate, wait, run}, save, {base, draft, lost, conflict, reference}) {
+  const controls = `({disabled: ${selector("editor-save")}?.disabled,
+    status: ${status}, errorShown: Boolean(${selector("editor-error")}?.textContent)})`;
+  const before = await evaluate(controls);
+  try {
+    await save();
+    await wait("editorReceipts.saves.length > 0 || editorReceipts.attempts.some(attempt => attempt.failure)");
+    const first = await evaluate("editorReceipts.saves[0]");
+    assert.equal(first?.status, 200, "initial editor save HTTP status");
+    assert(first.body.run_id === run && first.body.target === target, "initial editor save used another Run or target");
+    assert(first.body.base === base && first.body.content === draft, "initial editor save sent the wrong base or draft");
+    assert(first.result?.edit?.status === "queued", "initial editor save did not queue the draft");
+    return first;
+  } catch (error) {
+    const observed = await evaluate(`({controls: ${controls}, attempts: editorReceipts.attempts, lastPoll: editorReceipts.lastPoll})`);
+    throw new Error(`${error.message}\nInitial editor save: ${JSON.stringify({run, target, lost, conflict, reference, before, ...observed})}`);
+  }
 }
 
 export async function checkAdoptedEditorSave(options) {
@@ -139,10 +179,8 @@ export async function checkMergedEditorSave(options) {
     if (reference) assert.equal(await fixture("pin-reference"), 200);
     assert.equal(await fixture("queue"), 200);
     await set(example(2, 1));
-    await evaluate(`editorReceipts.saves.length = editorReceipts.polls.length = 0; editorReceipts.dropResponse = ${lost}`);
-    await save();
-    await wait("editorReceipts.saves.at(0)?.status === 200");
-    const first = await evaluate("editorReceipts.saves[0]");
+    await evaluate(`editorReceipts.saves.length = editorReceipts.attempts.length = editorReceipts.polls.length = 0; editorReceipts.dropResponse = ${lost}`);
+    const first = await firstMergedEditorSave(options, save, {base: example(1, 1), draft: example(2, 1), lost, conflict, reference});
     if (!lost) await wait(status + ".includes('ファイルへ反映待ち')");
     else await wait(selector("editor-error") + ".textContent.includes('dropped successful')");
     await set(example(3, conflict ? 3 : 1));

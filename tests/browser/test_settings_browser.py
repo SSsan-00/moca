@@ -255,9 +255,25 @@ max_bytes = 9007199254740993 # preserve this value
             notification_url = f"http://127.0.0.1:{server.server_port}{notification_route}"
             requests = deque(maxlen=12)
             labels = {notification_route: "notification", fixture_root: "dashboard"}
+            editor_posts = deque(maxlen=18)
+            post_labels = {fixture_root + "editor": "editor POST", fixture_root + "fixture-editor-queue": "editor queue"}
 
             class BrowserFixtureHandler(server.RequestHandlerClass):
-                do_POST = allow_fixture_resume
+                def do_POST(self):
+                    label = post_labels.get(self.path)
+                    if label is None:
+                        return allow_fixture_resume(self)
+                    editor_posts.append((label, f"entered ready={view.state.get('ready')}", perf_counter()))
+                    try:
+                        return allow_fixture_resume(self)
+                    finally:
+                        editor_posts.append((label, "returned", perf_counter()))
+
+                def send_body(self, status, *args, **kwargs):
+                    label = post_labels.get(self.path) if self.command == "POST" else None
+                    if label is not None:
+                        editor_posts.append((label, f"HTTP {status}", perf_counter()))
+                    return super().send_body(status, *args, **kwargs)
 
                 def do_GET(self):
                     label = labels.get(self.path.partition("?")[0])
@@ -288,6 +304,7 @@ max_bytes = 9007199254740993 # preserve this value
                     for script, profile, arguments, deadline in checks:
                         with self.subTest(scenario=script.stem):
                             requests.clear()
+                            editor_posts.clear()
                             started = perf_counter()
                             try:
                                 result = run_browser([*node_args, str(script), chrome, str(root / profile), *arguments],
@@ -296,7 +313,10 @@ max_bytes = 9007199254740993 # preserve this value
                             except AssertionError as exc:
                                 observed = "; ".join(f"{label} {event} +{at - started:.2f}s"
                                                      for label, event, at in requests.copy())
-                                raise AssertionError(f"{exc}\nFixture HTTP: {observed or 'no navigation request'}") from None
+                                saves = "; ".join(f"{label} {event} +{at - started:.2f}s"
+                                                   for label, event, at in editor_posts.copy())
+                                raise AssertionError(f"{exc}\nFixture HTTP: {observed or 'no navigation request'}"
+                                                     f"\nFixture editor HTTP: {saves or 'no editor POST'}") from None
                             print_browser_output(result.stdout)
                 self.assertEqual(view.actions.qsize(), 1)
                 self.assertEqual(view.actions.get_nowait()["action"], "resume")
