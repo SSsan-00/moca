@@ -185,6 +185,7 @@ subprocess.run(["git", "-C", str(app), "add", "."], check=True)
 subprocess.run(["git", "-C", str(app), "commit", "-qm", "Fixture for sibling page and shared functions"], check=True)
 config = '''[project]
 root = "app"
+rule_root = "app"
 run_root = "runs"
 worktree_root = "trees"
 [[project.migration_rules]]

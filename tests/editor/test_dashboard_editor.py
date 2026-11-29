@@ -894,7 +894,7 @@ class DashboardEditorTests(HarnessCase):
         config_path.write_text(
             config_path.read_text(encoding="utf-8").replace("\n[[units]]", """
 [[project.migration_rules]]
-path = "rules.php"
+path = "app/rules.php"
 
 [[project.references]]
 role = "reference_php"

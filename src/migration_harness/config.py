@@ -165,13 +165,11 @@ def resolve_project_root(project: Any, config_path: Path) -> Path:
     return root
 
 
-def resolve_rule_root(project: dict, config_path: Path, project_root: Path) -> Path:
+def resolve_rule_root(project: dict, config_path: Path) -> Path:
     value = project.get("rule_root", "")
     if not isinstance(value, str) or "\0" in value:
         raise ValueError("ルールフォルダー（[project].rule_root）はフォルダーのパスを指定してください。")
-    if not value.strip():
-        return project_root
-    root = _config_relative_path(config_path, value)
+    root = _config_relative_path(config_path, value if value.strip() else ".")
     if root.exists() and not root.is_dir():
         raise ValueError(f"ルールフォルダーに通常ファイルが指定されています: {root}")
     return root
@@ -198,7 +196,7 @@ def _project_settings(project: Any, config_path: Path) -> dict[str, Any]:
         raise ValueError("[project].max_context_chars must be an integer of at least 1000")
     return {
         "project_root": str(root),
-        "rule_root": str(resolve_rule_root(project, config_path, root)),
+        "rule_root": str(resolve_rule_root(project, config_path)),
         "base_ref": base_ref,
         "worktree_root": str(worktree_root),
         "run_root": str(run_root),

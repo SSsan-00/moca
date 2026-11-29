@@ -72,7 +72,7 @@ class ModelSettingsTests(HarnessCase):
         (self.project / "details.md").write_text("Preserve the greeting text.", encoding="utf-8")
         self.path.write_text(self.path.read_text() + '''
 [[project.migration_rules]]
-path = "details.md"
+path = "app/details.md"
 usage = "reference"
 description = "When producing text output"
 ''', encoding="utf-8")

@@ -10,10 +10,13 @@ from pathlib import Path
 
 import tomlkit
 
+from migration_harness.config import resolve_rule_root
+
 
 source_config = Path(sys.argv[1]).resolve()
 config = tomlkit.parse(source_config.read_text(encoding="utf-8"))
 source_app = (source_config.parent / config["project"]["root"]).resolve()
+rule_root = resolve_rule_root(config["project"], source_config)
 root = Path(tempfile.mkdtemp(prefix="harness-large-rules-")).resolve()
 app, harness = root / "app", root / "harness"
 harness.mkdir()
@@ -22,7 +25,7 @@ shutil.copytree(source_app, app, ignore=shutil.ignore_patterns(".git", "bin", "o
 # 設定外にあるスキル生成物もコピーし、検証中に元資料を変更しない。
 rule_hashes = []
 for number, rule in enumerate(config["project"]["migration_rules"], 1):
-    source = source_app / rule["path"]
+    source = rule_root / Path(rule["path"]).expanduser()
     destination = app / "benchmark-rules" / f"{number:02d}.md"
     destination.parent.mkdir(exist_ok=True)
     shutil.copyfile(source, destination)
@@ -31,7 +34,7 @@ for number, rule in enumerate(config["project"]["migration_rules"], 1):
     rule_hashes.append(digest)
     rule["path"] = destination.relative_to(app).as_posix()
 assert len(rule_hashes) == 14
-config["project"].update(root="../app", run_root="../runs", worktree_root="../trees", max_context_chars=500_000)
+config["project"].update(root="../app", rule_root="../app", run_root="../runs", worktree_root="../trees", max_context_chars=500_000)
 config["checker"]["command"] = [sys.executable, "check.py"]
 config["scripts"]["after_migration"] = [[sys.executable, "break.py"]]
 

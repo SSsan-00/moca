@@ -1443,7 +1443,7 @@
                 <label for="settings-rule-root">ルールフォルダー（任意）</label>
                 <input id="settings-rule-root" data-section="project" data-setting="rule_root" autocomplete="off" spellcheck="false"
                        placeholder="例：C:/migration/rules" aria-describedby="settings-rule-root-hint">
-                <p id="settings-rule-root-hint" class="settings-hint">ルールファイルの相対パスの基準です。空欄ならアプリのルートを使います。フォルダー自体を相対パスで入力する場合は、設定ファイルの場所が基準です。</p>
+                <p id="settings-rule-root-hint" class="settings-hint">ルールファイルの相対パスは、このフォルダーが基準です。空欄なら設定ファイル（TOML）があるフォルダーを使います。ルールフォルダー自体の相対パスもTOMLの場所が基準です。どちらにも絶対パスを指定できます。</p>
               </fieldset>
               <div id="settings-rules"></div>
               <button class="button" id="settings-rule-add" type="button">移行ルールを追加</button>

@@ -59,6 +59,7 @@ def case(flag, example_ready=True, helper_available=True):
     cfg = case_dir / "harness.toml"
     cfg.write_text('''[project]
 root = "app"
+rule_root = "app"
 worktree_root = "worktrees"
 run_root = "runs"
 [[project.migration_rules]]

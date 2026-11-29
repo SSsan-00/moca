@@ -23,6 +23,7 @@ PRIORITY = "The CSV opt-out exception overrides the ordinary CSV quoting require
 CONFLICT = "Every export must replace the delivery audit ID with a new value."
 CONFIG = "# Keep this synthetic trial comment.\n" + '''[project]
 root = "app"
+rule_root = "app"
 worktree_root = "worktrees"
 run_root = "runs"
 [[project.migration_rules]]

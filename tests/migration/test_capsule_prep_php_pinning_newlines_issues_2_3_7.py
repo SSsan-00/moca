@@ -42,7 +42,7 @@ class CapsulePreparationTests(HarnessCase):
         """入力の順序や範囲をテストごとに変更できるTOMLを作る。"""
         path = self.root / "harness.toml"
         sections = [
-            '[project]\nroot = "app"\nworktree_root = "worktrees"\nrun_root = "runs"\nmax_context_chars = 1000',
+            '[project]\nroot = "app"\nrule_root = "app"\nworktree_root = "worktrees"\nrun_root = "runs"\nmax_context_chars = 1000',
             '[[units]]\nid = "example"\ntarget = "Target.cs"',
         ]
         for table, entries in (("units.inputs", inputs), ("project.migration_rules", migration_rules),

@@ -874,7 +874,7 @@ class ParallelDashboardTests(HarnessCase):
                 self.assertEqual(error.code, 409)
                 self.assertIn(message, error.read().decode())
 
-        toml_a = original.decode() + '\n[[project.migration_rules]]\npath = "original.md"\n'
+        toml_a = original.decode() + '\n[[project.migration_rules]]\npath = "app/original.md"\n'
         self.assertEqual(save(toml_a, version)[0], 200)
         live_a = self.settings["project_root"]
         capsule = Path(prepare_fixture(self.settings, "sample")["capsule_path"])
@@ -883,7 +883,7 @@ class ParallelDashboardTests(HarnessCase):
         pinned_a = pinned.read_bytes()
         self.assertIn(b"PROJECT_A_RULE", pinned_a)
         old_draft = rule("preview", rule("start")[1])[1]
-        toml_b = toml_a.replace('root = "app"', 'root = "app-b"')
+        toml_b = toml_a.replace('root = "app"', 'root = "app-b"').replace('"app/original.md"', '"app-b/original.md"')
         path.write_bytes(toml_b.encode())
         rejected(lambda: rule("start"), "設定画面で")
         rejected(lambda: apply(old_draft), "設定画面で")
@@ -917,7 +917,7 @@ class ParallelDashboardTests(HarnessCase):
         original.write_bytes(b"# First\n")
         path = Path(self.settings["config_path"])
         config, version = dashboard_settings.read_settings(path)
-        configured = config + b'\n[[project.migration_rules]]\npath = "rule.md"\n'
+        configured = config + b'\n[[project.migration_rules]]\npath = "app/rule.md"\n'
         post("settings", {"content": configured.decode(), "version": version, "revision": self.view.revision})
         _, draft = post("rule-workspace", {"action": "start"})
 

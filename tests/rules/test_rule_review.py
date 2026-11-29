@@ -14,7 +14,7 @@ class RuleReviewTests(HarnessCase):
         with config.open("a", encoding="utf-8") as stream:
             stream.write('\n[[project.migration_rules]]\npath = "rules.md"\n')
         lines = ["A" * 2700, "B" * 2700, "C" * 2700, "Every migration must preserve IDs."]
-        (self.project / "rules.md").write_text("\n".join(lines), encoding="utf-8")
+        (self.root / "rules.md").write_text("\n".join(lines), encoding="utf-8")
         pack = self.root / "review"
         tool = Path(__file__).resolve().parents[2] / "tools/rule_review.py"
 
@@ -45,7 +45,7 @@ class RuleReviewTests(HarnessCase):
         config = self.root / "test.toml"
         with config.open("a", encoding="utf-8") as stream:
             stream.write('\n[[project.migration_rules]]\npath = "rules.md"\nencoding = "utf-8-sig"\n')
-        source = self.project / "rules.md"
+        source = self.root / "rules.md"
         source.write_bytes(("\ufeff" + ("日本語" * 1100 + "\r\n" + "末尾" + "x" * 2740 + "\r\n") * 24).encode("utf-8"))
         pack = self.root / "review"
         tool = Path(__file__).resolve().parents[2] / "tools/rule_review.py"
@@ -87,7 +87,7 @@ class RuleReviewTests(HarnessCase):
         with config.open("a", encoding="utf-8") as stream:
             stream.write('\n[[project.migration_rules]]\npath = "rules.md"\n')
         lines = ["A" * 2700, "B" * 2700, "Every migration must preserve IDs."]
-        (self.project / "rules.md").write_text("\n".join(lines), encoding="utf-8")
+        (self.root / "rules.md").write_text("\n".join(lines), encoding="utf-8")
         pack = self.root / "review"
         tool = Path(__file__).resolve().parents[2] / "tools/rule_review.py"
 
@@ -132,7 +132,7 @@ source = "source.php"
 target = "One.cs"
 '''
         config.write_bytes(original)
-        detail = self.project / "details.md"
+        detail = self.root / "details.md"
         first = "Applies only to views."
         last = "Every migration must preserve correlation IDs."
         detail.write_text(first + "\n" + "x" * 2700 + "\n" + last + "\n", encoding="utf-8")
@@ -239,7 +239,7 @@ target = "One.cs"
         pack = self.root / "semantic-review"
         candidate = self.root / "candidate.toml"
         tool = Path(__file__).resolve().parents[2] / "tools/rule_review.py"
-        new_rule = self.project / "new.md"
+        new_rule = self.root / "new.md"
         quote = "Preserve the original customer identifier."
         new_rule.write_text(quote + "\n", encoding="utf-8")
         original = config.read_bytes()
@@ -272,9 +272,9 @@ target = "One.cs"
         )
         config.write_bytes(original)
         quote = "Keep the approved reconciliation code on every migrated record."
-        existing = self.project / "existing.md"
+        existing = self.root / "existing.md"
         existing.write_bytes((quote + "\r\n").encode())
-        clone = self.project / "identical renamed.md"
+        clone = self.root / "identical renamed.md"
         clone.write_bytes(existing.read_bytes())
         candidate = self.root / "candidate.toml"
         candidate.write_bytes(original.replace(
@@ -334,8 +334,8 @@ path = "demo.md"
 
 [[units]]''', 1)
         config.write_bytes(original)
-        invoice = self.project / "invoice.md"
-        demo = self.project / "demo.md"
+        invoice = self.root / "invoice.md"
+        demo = self.root / "demo.md"
         quote = "Preserve the identifier."
         scope = "In production invoices, this is the original tax identifier."
         invoice.write_text(scope + "\n" + quote + "\n", encoding="utf-8")
@@ -397,7 +397,7 @@ target = "One.cs"
         exception = "Except health checks: do not emit an audit event."
         unrelated = "If exporting CSV, preserve column order."
         raw = ("\n".join([primary, exception, unrelated]) + "\n").encode()
-        source = self.project / "original.md"
+        source = self.root / "original.md"
         source.write_bytes(raw)
         (self.project / "source.php").write_bytes(b"<?php echo 'synthetic';\n")
         self.commit_project()

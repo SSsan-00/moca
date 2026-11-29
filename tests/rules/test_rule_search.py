@@ -23,7 +23,7 @@ class RuleSearchTests(HarnessCase):
                 "japanese": "返品上限には例外があります。\r\n",
                 "required": "Always apply calculateRefund rules.\r\n",
             }.items():
-                (self.project / f"{name}.md").write_bytes(content.encode())
+                (self.root / f"{name}.md").write_bytes(content.encode())
                 stream.write(f'\n[[project.migration_rules]]\npath = "{name}.md"\nencoding = "utf-8"\n')
                 if name != "required":
                     stream.write('usage = "reference"\ndescription = "Details"\n')
@@ -95,7 +95,7 @@ class RuleSearchTests(HarnessCase):
         log.assert_called_once()
         self.assertNotIn("rule_read_order", manifest)
         self.assertEqual([row["usage"] for row in manifest["rule_files"]].count("required"), 1)
-        (self.project / "required.md").unlink()
+        (self.root / "required.md").unlink()
         with self.assertRaises((ValueError, OSError)):
             self.prepare(config, unit, "missing")
 
@@ -109,7 +109,7 @@ class RuleSearchTests(HarnessCase):
         config, unit = self.setup_rules()
         _, manifest, counts = self.prepare(config, unit)
         prompt = rule_search.review_hint(manifest, counts)
-        (self.project / "exception.md").write_text("none", encoding="utf-8")
+        (self.root / "exception.md").write_text("none", encoding="utf-8")
         _, fresh, _ = self.prepare(config, unit, "fresh")
         self.assertEqual([h["file"] for h in fresh["rule_read_order"]], ["rule-0001.txt"])
         self.assertEqual(rule_search.review_hint(manifest, counts), prompt)

@@ -97,7 +97,7 @@ class ConfigFilePathTests(HarnessCase):
         reference_cs = self.root / "Reference.cs"
         reference_cs.write_text("class Example {}\n", encoding="utf-8")
         self.raw["project"].update(
-            migration_rules=[{"path": "../rules.md"}],
+            migration_rules=[{"path": "rules.md"}],
             references=[{"role": "reference_php", "path": str(reference_php)},
                         {"role": "reference_csharp", "path": "../Reference.cs"}],
         )
