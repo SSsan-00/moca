@@ -1,5 +1,31 @@
 # 通知はどこで待っているか
 
+## #355マージ後の追加検証
+
+基準: `db46eef8af4b1d30e3fd502c19d724bbeb7b89f7`。合成の使用量を現行writerと同じ行配列にし、生成した2回分の更新を本番と同じ `renderRunTokenSummary` に通しました。23→87入力・1出力が表示され、以前の辞書は負例として失敗します。本番描画関数は変更していません。
+
+ブラウザの配信観測は `EventSource` の message/id、反映観測は本番ハンドラ正常終了後の使用量・停止ボタン・確認済み数です。受信したのにハンドラで例外が出たサンプルは、配信欠けとして数えず試行を失敗にします。ページ例外・未処理Promise、SSE/fixtureの連番や最終画面の不一致も失敗です。rAFとPaintは引き続き別指標です。
+
+Windows実機のブラウザ起動は外部診断通信の懸念で再実行していません。専用GitHub Actionsは使い捨てWindows runnerでブラウザの非ループバック通信を遮断し、合成64件、旧ベンチ、20/100/137件の再接続、100行エディタの冷間・温間を検証します。320/1000件・長いログ・別タブ・過去ログ閲覧・大きいエディタは `Dashboard SSE probe` の手動 `expanded` を選び、測定条件を区別してください。この節の対照テストを実Chromiumの実測値に読み替えないでください。
+
+Windows 11・Python 3.13.17の実RunManager（Junie代替）では、5並列・保存5件・各16件の中途停止スモークで対象のみ8件、他4 Runは各16件を発行し、99件のSSE受信・連番欠け0。停止HTTPは23.59 ms、確認GET/POSTは27.32/27.06 msでした。ファイル属性照会後の一覧要求にこれらの操作が重なったことを単調時計で検証しています。これは1試行の途中版の値で、一覧を人工的に留めた時間も含むため性能目標・比較値には使いません。保持範囲の20/100/137件対照2件は最終コードでも確認。実Junieはネットワークや応答量が変動するため、停止競合の対照には用いていません。
+
+### 同じ入力で停止競合と保存済み件数を比較する
+
+```powershell
+$bench = 'evaluations/dashboard-sse'
+python -B "$bench/manager_probe.py" --stop-during --workspace-load pinned --parallel 5 --saved 5 --events 16
+foreach ($saved in 5, 50, 100, 380, 1000) {
+    python -B "$bench/manager_probe.py" --stop-during --workspace-load concurrent --parallel 5 --saved $saved --events 64 --trials 20
+    if ($LASTEXITCODE -ne 0) { throw "保存件数 $saved の計測が終了しませんでした" }
+}
+python -B "$bench/manager_probe.py" --stop-during --workspace-load concurrent --parallel 5 --saved 5 --events 64 --compare-overhead --trials 20
+```
+
+* `none`（発行中は一覧呼出しなし）→`concurrent`（自然な競合）→`pinned`（共有Conditionの外でゲートを設けて重なりを保証）を分けます。 `pinned` の `artificialGateMs` は人為的な待ちで、一覧本来の遅延とは別です。一覧の走査・属性照会・再読・再検証・ビュー更新・行組立は計測範囲が重なるので足さないでください。保存数だけ変えたデータで、一覧I/O側の改善を担う #320 と照合します。
+* 発行途中の対象Runについては、誤操作IDの拒否→正しい停止のHTTP→SSEの停止・ready→保存関数終了と再読確認を別々に記録します。発行を中断した件数は、実際に既存100件の窓から消えた連番（`confirmedRetentionGaps`）や説明できない連番欠け（`unattributedGaps`）と区別し、他Runを止めていないことも照合します。中途停止なしの従来対照は `--stop-during` なしです。
+* 並列度、`--pace-ms 0`（バースト）、長いペイロード、低速クライアントは一度に1つだけ変更します。計測器あり／なしのABBAは各モードのウォームアップを省き、試行本数とイベント数を混ぜません。Windows実機での20回反復は外部診断通信が検知されたため中止し、途中値を比較結果に採用していません。現時点ではどの本番最適化も採用しません。
+
 #333 の `elapsedMs`（318.82 / 365.05 ms）は、**Node から発行要求を開始して、最新の revision を検知するまで**の値です。5 Run × 64件では各発行スレッドに 12 ms × 12 回の指定待ちがあり、HTTP 応答を待ってから100 ms間隔で revision を確認します。revision 自体も DOM 更新より前に設定されます。したがって約46 msの差は、純描画の悪化を意味しません。旧 `benchmark.py`・`browser.mjs` の負荷・順序・照合・出力は維持しました。
 
 以下は **開発用の合成入力専用**です。製品の計測スイッチ・通信・依存・SSE契約・永続化形式は変更しません。ブラウザ計測は、一時プロファイルを作成できる、組織のポリシーに従った Windows の隔離環境で行ってください。ブラウザ自体の外向き通信はこの計測器では遮断しません。実プロジェクト、実Junieの認証、業務DBは不要です。

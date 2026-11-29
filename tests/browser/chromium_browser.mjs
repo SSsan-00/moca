@@ -137,11 +137,14 @@ async function closeBrowser(chrome, parentJobOwnsChildren = false) {
 // Launch Chromium with a fresh profile and wait for the DevTools endpoint.
 export async function startBrowser(executable, profile) {
   const failures = [];
+  const resolverArgs = process.env.MOCA_BROWSER_LOOPBACK_ONLY === "1"
+    ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE [::1]"]
+    : [];
   for (let attempt = 1; attempt <= 2; attempt++) {
     const directory = `${profile}-${attempt}`;
     const chrome = spawn(executable, [
       "--headless", "--remote-debugging-port=0", "--no-first-run", "--disable-background-networking",
-      "--disable-extensions", "--enable-logging=stderr", "--user-data-dir=" + directory, "about:blank",
+      "--disable-extensions", "--enable-logging=stderr", ...resolverArgs, "--user-data-dir=" + directory, "about:blank",
     ], {stdio: ["ignore", "ignore", "pipe"]});
     trace("Chromium startup attempt " + attempt);
     let spawnError, stderr = "";

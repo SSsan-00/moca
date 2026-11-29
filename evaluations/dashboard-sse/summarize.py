@@ -26,7 +26,7 @@ def summarize(page, server=None):
         "lastDomToSecondFrameMs": stats(t["frame"] - t["events"][-1]["domEnd"] for t in trials),
         "cdpRoundTripMs": stats(t["cdpRoundTrip"] for t in trials),
         "gaps": sum(t["missing"] for t in trials),
-        "handlerMs": stats(e["domEnd"] - e["received"] for e in events),
+        "handlerMs": stats(e["domEnd"] - e["handlerStart"] for e in events),
         "perEventStageMs": {key: stats(e[key] for e in events if key in e)
                             for key in ("parse", "compare", "render", "syncActions", "elapsed", "tokens",
                                         "stateLog", "activity", "append")},
@@ -35,7 +35,7 @@ def summarize(page, server=None):
                                     "ScriptDuration", "TaskDuration")},
     }
     for kind in sorted({e["kind"] for e in events}):
-        result.setdefault("handlerMsByKind", {})[kind] = stats(e["domEnd"] - e["received"] for e in events if e["kind"] == kind)
+        result.setdefault("handlerMsByKind", {})[kind] = stats(e["domEnd"] - e["handlerStart"] for e in events if e["kind"] == kind)
     if server:
         if server["profileId"] != page["options"]["profileId"]:
             raise ValueError("browser and server artifacts are from different invocations")
