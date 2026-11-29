@@ -145,6 +145,9 @@ def check_target(path):
 def self_test():
     assert terminal_diagnostic('  print("SyntaxError: synthetic data")') == 'unclassified'
     assert terminal_diagnostic('json.decoder.JSONDecodeError: Expecting value') == 'JSONDecodeError'
+    assert terminal_diagnostic("FileNotFoundError: [Errno 2] No such file or directory") == 'FileNotFoundError'
+    assert terminal_diagnostic("NameError: name 'value' is not defined") == 'NameError'
+    assert terminal_diagnostic('fatal: not a git repository (or any of the parent directories): .git') == 'GitNotRepository'
     assert terminal_diagnostic("文字列に終端記号 ' がありません。") == 'PowerShellQuoteTerminator'
     data = fixture_php()
     last = len(data.splitlines())
@@ -274,11 +277,14 @@ def check_prepared_fixture():
 
 
 def terminal_diagnostic(output):
-    match = re.search(r'^(?:json\.decoder\.)?(SyntaxError|UnicodeEncodeError|JSONDecodeError):', output, re.M)
+    match = re.search(r'^(?:json\.decoder\.)?(SyntaxError|UnicodeEncodeError|JSONDecodeError|FileNotFoundError|NameError):',
+                      output, re.M)
     if match:
         return match[1]
     if 'TerminatorExpectedAtEndOfString' in output or re.search(r'^文字列に終端記号.+がありません。', output, re.M):
         return 'PowerShellQuoteTerminator'
+    if re.search(r'^fatal: not a git repository\b', output, re.M):
+        return 'GitNotRepository'
     return 'unclassified'
 
 
