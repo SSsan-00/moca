@@ -3,21 +3,47 @@ import hashlib
 import inspect
 import json
 from pathlib import Path
+import subprocess
 import sys
 import time
 import tracemalloc
 
 
-def prepare(case, count, prepare_context):
+def prepare(case, count, budget):
+    from migration_harness.config import load_config
+    from migration_harness.context.capsules import prepare_context
+
     case.mkdir(parents=True)
+    app = case / "app"
+    subprocess.run(["git", "init", "--quiet", str(app)], check=True)
     source = "<?php\n" + "".join(
         f"function entry{i}($n) {{\n    return $n + {i};\n}}\n" for i in range(count)
     )
-    (case / "sample.php").write_bytes(source.encode())
-    unit = {"id": "demo", "source": "sample.php", "target": "Sample.cs", "targets": ["Sample.cs"], "inputs": [{
-        "role": "php", "path": "sample.php", "start_line": 1, "end_line": None, "encoding": "utf-8", "shared": False,
-    }]}
-    prepare_context({"project_root": str(case), "max_context_chars": 850}, unit, case / "run")
+    (app / "sample.php").write_bytes(source.encode())
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "sample.php"], cwd=app, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], cwd=app, check=True)
+    settings = case / "harness.toml"
+    settings.write_text('[project]\nroot="app"\nrun_root="runs"\nworktree_root="trees"\n'
+                        f'max_context_chars={budget}\n'
+                        '[[units]]\nid="demo"\nsource="sample.php"\nsource_encoding="utf-8"\ntarget="Sample.cs"\n',
+                        encoding="utf-8")
+    config = load_config(settings)
+    run = case / "runs" / "catalog"
+    start_wall, start_cpu = time.perf_counter_ns(), time.process_time_ns()
+    prepare_context(config, config["units"][0], run)
+    cpu = (time.process_time_ns() - start_cpu) / 1e6
+    wall = (time.perf_counter_ns() - start_wall) / 1e6
+    capsule = run / "capsule"
+    manifest = json.loads((capsule / "manifest.json").read_bytes())
+    for part in manifest["parts"]:
+        path = Path(part["path"])
+        if hashlib.sha256(path.read_bytes()).hexdigest() != part["sha256"]:
+            raise ValueError("saved capsule digest differs")
+        part["path"] = path.relative_to(capsule).as_posix()
+    digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+    print(json.dumps({"scale": count, "parts": len(manifest["parts"]), "manifest_sha256": digest,
+                      "ms": round(wall, 2), "cpu": round(cpu, 2)}), flush=True)
 
 
 def measure_verifier(run, count, verify):
@@ -50,22 +76,22 @@ def main():
     parser.add_argument("--checkout", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--sizes", type=int, nargs="+", default=[200, 2000, 6000])
     parser.add_argument("--repeat", type=int, default=4)
+    parser.add_argument("--max-context-chars", type=int, default=1000, help="capsule budget for prepare")
     args = parser.parse_args()
     if min(*args.sizes, args.repeat) < 1:
         parser.error("sizes and repeat must be positive")
     sys.path.insert(0, str(args.checkout.resolve() / "src"))
     from migration_harness.context import context_evidence as evidence
-    from migration_harness.context.capsules import prepare_context
 
     if args.action == "verify":
-        measure_verifier(args.fixtures.resolve() / "6000" / "run", args.repeat, evidence.pinned_span_verifier)
+        measure_verifier(args.fixtures.resolve() / "6000" / "runs" / "catalog", args.repeat, evidence.pinned_span_verifier)
         return
     for size in args.sizes:
         case = args.fixtures.resolve() / str(size)
         if args.action == "prepare":
-            prepare(case, size, prepare_context)
+            prepare(case, size, args.max_context_chars)
             continue
-        run = case / "run"
+        run = case / "runs" / "catalog"
         manifest = json.loads((run / "capsule" / "manifest.json").read_bytes())
         if "sources" in inspect.signature(evidence._inspect_manifest).parameters:
             def in_memory():

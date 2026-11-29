@@ -415,6 +415,7 @@ def _write_segments(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """分割した本文と読み取り用の境界資料を保存する。"""
     base_chars = len(prefix)
+    prefix_bytes = len(prefix.encode("utf-8"))
     groups: list[dict[str, Any]] = []
     manifest_parts: list[dict[str, Any]] = []
     split_line_coverage: list[dict[str, Any]] = []
@@ -432,14 +433,15 @@ def _write_segments(
         part_dir = capsule / f"part-{part_number:04d}"
         part_dir.mkdir()
         context_path = part_dir / "context.md"
-        # 原文の改行と文字数をWindowsでも保持する。
-        context_path.write_text(context, encoding="utf-8", newline="")
+        encoded = context.encode("utf-8")
+        digest = hashlib.sha256(encoded).hexdigest()
+        context_path.write_bytes(encoded)
         manifest_parts.append({
             "index": part_number,
             "path": str(context_path),
             "chars": len(context),
-            "sha256": sha256_file(context_path),
-            "segment_sha256": hashlib.sha256(context[base_chars:].encode("utf-8")).hexdigest(),
+            "sha256": digest,
+            "segment_sha256": hashlib.sha256(memoryview(encoded)[prefix_bytes:]).hexdigest(),
             "sources": [_manifest_source(group) for group in groups],
         })
         check_cancelled()
