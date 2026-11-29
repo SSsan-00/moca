@@ -592,6 +592,8 @@ class RunManager:
     def _list_records(self, config):
         previous = self._workspace_cache if config == self._workspace_config else {}
         root = Path(config["run_root"]).resolve()
+        configured_worktree = config.get("worktree_root")
+        unresolved_worktree = Path(configured_worktree) if type(configured_worktree) is str else None
         cache, records, seen = {}, {}, set()
         for path in root.glob("*/run.json"):
             run_id = path.parent.name
@@ -601,9 +603,9 @@ class RunManager:
                 cached = previous.get(run_id)
                 if cached is not None and stamp == cached[0]:
                     record = cached[1]
-                    validate_dashboard_worktree(config, run_id, record)
+                    validate_dashboard_worktree(config, run_id, record, unresolved_root=unresolved_worktree)
                 else:
-                    _, record = load_dashboard_record(config, run_id)
+                    _, record = load_dashboard_record(config, run_id, unresolved_root=unresolved_worktree)
                     record = self.default.list_record(record)
                     if stamp != self._list_stamp(path):
                         continue

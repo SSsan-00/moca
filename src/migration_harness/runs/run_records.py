@@ -303,8 +303,10 @@ def _load_run_identity(
     return run_path, record, unit
 
 
-def _saved_worktree(config: dict[str, Any], run_id: str, record: dict[str, Any]) -> Path:
-    worktree_root = Path(config["worktree_root"]).resolve()
+def _saved_worktree(
+    config: dict[str, Any], run_id: str, record: dict[str, Any], *, unresolved_root: Path | None = None,
+) -> Path:
+    worktree_root = (unresolved_root if unresolved_root is not None else Path(config["worktree_root"])).resolve()
     if not isinstance(record.get("worktree_path"), str):
         raise ValueError("run record is missing its worktree path")
     worktree_path = Path(record["worktree_path"]).resolve()
@@ -321,12 +323,16 @@ def load_saved_run(
     return run_path, worktree_path, record, unit
 
 
-def load_dashboard_record(config: dict[str, Any], run_id: str) -> tuple[Path, dict[str, Any]]:
+def load_dashboard_record(
+    config: dict[str, Any], run_id: str, *, unresolved_root: Path | None = None,
+) -> tuple[Path, dict[str, Any]]:
     run_path, record, _ = _load_run_identity(config, run_id)
-    validate_dashboard_worktree(config, run_id, record)
+    validate_dashboard_worktree(config, run_id, record, unresolved_root=unresolved_root)
     return run_path, record
 
 
-def validate_dashboard_worktree(config: dict[str, Any], run_id: str, record: dict[str, Any]) -> None:
+def validate_dashboard_worktree(
+    config: dict[str, Any], run_id: str, record: dict[str, Any], *, unresolved_root: Path | None = None,
+) -> None:
     if "worktree_path" in record or record["status"] not in {"preparation_failed", "preparation_interrupted"}:
-        _saved_worktree(config, run_id, record)
+        _saved_worktree(config, run_id, record, unresolved_root=unresolved_root)
