@@ -1,0 +1,16 @@
+# 大量の保存 Run と一覧 I/O（#320）
+
+基準は `7b5f22d9f89948d39696d199f22991dfc8769aff`。[#351の同条件反復](latency.md)では保存1000件の温間一覧の内部走査334.83msの内側で、worktree再検証に261.41msを観測しました。ここでは共通ルートと個別パスを分け、パス解決自体を変える前に、どちらに時間がかかるかを確認します。基準以外で得た過去の変更前後値は今回の比較には使いません。
+
+```powershell
+python -B evaluations/dashboard-sse/manager_probe.py --parallel 5 --saved 1000 --events 64 --stop-during --storage-probe --storage existing --trials 20
+python -B evaluations/dashboard-sse/manager_probe.py --parallel 5 --saved 1000 --events 64 --stop-during --storage-probe --storage rich --record-writes 8 --trials 20
+```
+
+- 既存の実RunManagerと同じループバックHTTP・SSE・停止・確認・保存を使います。製品の性能カウンター、実行時依存、保存形式は追加しません。Junieのみ決定的な代替。PHP・業務コード・業務DBは実行しません。端末の実測を阻んだ外部診断通信は再試行せず、測定は通信境界を確認した使い捨てWindows runnerで実施します。
+- `minimal` は以前のrun.jsonのみ、`existing` は合成の実作業ディレクトリ付き、`rich` は深い共通root、用意した32使用量行、48履歴、スクリプトログと作業ノートも置きます。`rich` は複数要因のストレス条件であり、深さだけの比較ではありません。外付けログやノートを一覧の読込みに含めません。`--record-writes 8` で各producerが実 `edit_run_record` へ合成使用量を書き、実際の原子的置換を通します。
+- `workspaceCold`、`workspaceWarmIdle`、`workspaceWarm` を分離。HTTP全体と、共通worktree root／個別worktree／run root／Runディレクトリの `Path.resolve`、属性 `lstat`、JSONの読込と検証、一覧走査、ビュー更新、行組立の回数と時間を集計します。保存側はrun.json読込み、仮ファイル書込み、置換、およびロックファイルopen＋取得／保持。JSONバイトは論理UTF-8量であり、実ディスク転送量や圧縮サイズではありません。入れ子の区間は足し引きしません。
+- CPUは同じPythonプロセスの総量（HTTP・ワーカーを含む）。Windowsのworking set/private bytesはリクエスト前後のスナップショットで、サービス全体のピークやメモリリークとは区別します。一覧実処理だけでなくPythonの計時・検証も含み、`--compare-overhead` では両モードのウォームアップ後にABBA順で比較します。
+- キャッシュが温まった後にrun.jsonを変えずworktreeを同一Run名の外部ジャンクションへ差し替えても、一覧・操作時とも拒否されることを検証します。拒否時の原本と外部ファイルを変更しないこと、実体を戻すと再表示できることも確認。既存の並行保存、設定変更、再起動・保存失敗・SSE履歴と同じ必須CIを使用します。
+
+結果は同一runner、fixture、コミットで揃え、反復回数、未実施の条件、安全性と採用判断を追記します。

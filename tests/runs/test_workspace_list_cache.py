@@ -1,12 +1,14 @@
 import json
+import os
 from pathlib import Path
+from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import UUID
 
-from migration_harness.runs import run_manager
+from migration_harness.runs import run_manager, run_records
 from migration_harness.web.dashboard import Dashboard
 from migration_harness.runs.run_manager import RunManager
 
@@ -95,6 +97,44 @@ class WorkspaceListCacheTests(TestCase):
         self.assertEqual(len(self.manager.workspace()["runs"]), 1)
         self.config["units"] = [{"id": "one", "source": "source.php", "target": "Other.cs", "targets": ["Other.cs"]}]
         self.assertEqual(self.manager.workspace()["runs"], [])
+
+    @skipUnless(os.name == "nt", "native NTFS junction test")
+    def test_worktree_junction_invalidates_hot_record_without_editing_it(self):
+        tree = Path(self.record["worktree_path"])
+        tree.mkdir(parents=True)
+        before = self.path.read_bytes()
+        stamp = self.manager._list_stamp(self.path)
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
+        outside = self.root / "outside" / self.run_id
+        outside.mkdir(parents=True)
+        (outside / "keep.txt").write_bytes(b"untouched")
+        tree.rename(tree.with_name("original"))
+        result = run(["cmd.exe", "/d", "/c", "mklink", "/J", str(tree), str(outside)],
+                     capture_output=True, check=False)
+        if result.returncode:
+            if os.environ.get("GITHUB_ACTIONS") != "true":
+                self.skipTest("fixture could not create a real junction")
+            self.fail("Windows CI could not create the junction fixture")
+        try:
+            self.assertTrue(getattr(tree.lstat(), "st_reparse_tag", 0))
+            self.assertEqual(self.manager._list_stamp(self.path), stamp)
+            self.assertEqual(self.manager.workspace()["runs"], [])
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                run_records.load_saved_run(self.config, self.run_id)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual((outside / "keep.txt").read_bytes(), b"untouched")
+        finally:
+            tree.rmdir()
+        tree.with_name("original").rename(tree)
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
+
+    def test_access_denied_during_warm_validation_preserves_saved_record(self):
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
+        before = self.path.read_bytes()
+        with patch.object(run_manager, "validate_dashboard_worktree", side_effect=PermissionError("fixture")):
+            self.assertEqual(self.manager.workspace()["runs"], [])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
 
     def test_resume_actions_follow_saved_gates_without_progress_change(self):
         self.config["checker_command"] = None

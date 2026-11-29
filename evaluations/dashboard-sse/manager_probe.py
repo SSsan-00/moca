@@ -27,6 +27,7 @@ from migration_harness.runs import run_manager, run_records
 from migration_harness.web import dashboard as dashboard_module
 from migration_harness.web.dashboard import Dashboard
 from server_probe import ServerProbe, _summary
+from storage_probe import StorageProbe, windows_memory_probe
 from tests.support.fixtures import HarnessCase
 
 
@@ -66,6 +67,10 @@ class Agent:
                 control.on_activity({"kind": "command", "message": f"event-{index}-{i}",
                                      "detail": "x" * self.args.payload})
                 self.counts[index] += 1
+                if self.args.record_writes and (i + 1) % self.args.record_writes == 0:
+                    record_path = self.run_root / self.run_ids[index] / "run.json"
+                    with run_records.edit_run_record(record_path) as (_, changes):
+                        changes["token_usage"] = [usage_row(i + 1)]
                 if self.args.stop_during:
                     self.events[index].append(perf_counter_ns())
                 if self.args.pace_ms and (i + 1) % 5 == 0:
@@ -174,7 +179,12 @@ class Client:
         raise AssertionError("stream ended before operation became ready")
 
 
-def seed(config, total):
+def usage_row(index):
+    return {"phase": "migration", "capsule": index, "input": 2048, "output": 256,
+            "cache_read": 128, "cache_write": 0, "responses": 1}
+
+
+def seed(config, total, storage="minimal"):
     for n in range(total):
         run = str(UUID(int=1 + n))
         folder = Path(config["run_root"]) / run
@@ -183,6 +193,18 @@ def seed(config, total):
         record = {"run_id": run, "unit_id": "unit-0", "status": "build_succeeded",
                   "project_root": config["project_root"], "target": "Page0.cs", "targets": ["Page0.cs"],
                   "worktree_path": str(Path(config["worktree_root"]) / run)}
+        if storage != "minimal":
+            tree = Path(record["worktree_path"])
+            tree.mkdir(parents=True)
+            (tree / "Page0.cs").write_text("class Page0 {}\n", encoding="utf-8")
+        if storage == "rich":
+            log = folder / "checker.log"
+            log.write_text("Synthetic checker observation " * 100, encoding="utf-8")
+            (folder / "work-note.txt").write_text("Synthetic operator note " * 40, encoding="utf-8")
+            record.update(token_usage=[usage_row(i) for i in range(1, 33)],
+                          script_logs={"checker": str(log)},
+                          repair_history=[{"attempt": i, "summary": "Synthetic history " * 10}
+                                          for i in range(1, 49)])
         (folder / "run.json").write_text(json.dumps(record), encoding="utf-8")
 
 
@@ -304,7 +326,10 @@ def exercise(args):
         config["units"] = [{**config["units"][0], "id": f"unit-{n}", "target": f"Page{n}.cs",
                             "targets": [f"Page{n}.cs"]}
                            for n in range(args.parallel)]
-        seed(config, args.saved - args.parallel)
+        if args.storage == "rich":
+            config["worktree_root"] = str(Path(config["worktree_root"]) / "generated" / "deep" / "worktrees")
+        seed(config, args.saved - args.parallel, args.storage)
+        agent.run_root = Path(config["run_root"])
         default = Dashboard()
         if not args.no_probe:
             probe.attach(default)
@@ -349,6 +374,9 @@ def exercise(args):
         with ExitStack() as traffic:
             pool = traffic.enter_context(ThreadPoolExecutor(max_workers=args.parallel + 1))
             workspace_probe = WorkspaceProbe(traffic, manager, not args.no_probe)
+            storage = StorageProbe(traffic, workspace_probe, config) if args.storage_probe and not args.no_probe else None
+            memory = windows_memory_probe() if storage else None
+            memory_before = memory() if memory else None
             # On failure, stop producers and wake consumers before joining the client threads.
             def abort():
                 agent.release.set()
@@ -372,11 +400,18 @@ def exercise(args):
                 wait(event, "SSE reader did not connect")
 
             def workspace(require_busy):
+                before = storage.report().get("workspace", {}) if storage else {}
+                cpu_started = process_time_ns()
                 elapsed, data, interval = client.exchange("workspace")
+                cpu_elapsed = (process_time_ns() - cpu_started) / 1e6
                 if len(data["runs"]) != args.saved or (require_busy and not data["busy"]):
                     raise AssertionError("workspace omitted a live or saved run")
                 counts, spans = workspace_probe.result
-                return {"ms": elapsed, "rows": len(data["runs"]), "busyAtResponse": data["busy"],
+                after = storage.report().get("workspace", {}) if storage else {}
+                io = {name: {key: value - before.get(name, {}).get(key, 0) for key, value in row.items()}
+                      for name, row in after.items()}
+                return {"ms": elapsed, "processCpuMs": cpu_elapsed, "storage": io,
+                        "rows": len(data["runs"]), "busyAtResponse": data["busy"],
                         "intervalNs": [stamp - probe.origin for stamp in interval], "scanCalls": counts,
                         "stages": spans}
 
@@ -418,6 +453,8 @@ def exercise(args):
             streams = [f.result(120) for f in readers]
             warmed = warm.result(120) if warm else None
             cpu_ms, wall_ms = (process_time_ns() - cpu) / 1e6, (perf_counter_ns() - began) / 1e6
+            storage_report = ({"counts": storage.report(), "memoryBefore": memory_before,
+                               "memoryAfter": memory()} if storage else None)
             if not all(s["sawStop"] for s in streams):
                 raise AssertionError("missing terminal stop")
         with manager.condition:
@@ -468,6 +505,7 @@ def exercise(args):
     if stage_data:
         del stage_data["records"]
     return {"parallel": args.parallel, "saved": args.saved, "eventsPerRun": args.events,
+            "storageFixture": args.storage, "recordWriteEvery": args.record_writes, "storage": storage_report,
             "emitted": agent.counts, "stopDuringProduction": args.stop_during, "workspaceLoad": args.workspace_load,
             "payloadChars": args.payload, "paceEveryFiveMs": args.pace_ms, "readerDelayMs": args.slow_ms,
             "workspaceCold": cold, "workspaceWarmIdle": idle, "workspaceWarm": warmed,
@@ -487,6 +525,10 @@ if __name__ == "__main__":
     parser.add_argument("--payload", type=int, default=384)
     parser.add_argument("--pace-ms", type=float, default=12, help="sleep after each five producer events; 0=burst")
     parser.add_argument("--slow-ms", type=float, default=0, help="delay after each decoded SSE record")
+    parser.add_argument("--storage", choices=("minimal", "existing", "rich"), default="minimal",
+                        help="optional real worktrees and rich synthetic records/backing files")
+    parser.add_argument("--storage-probe", action="store_true", help="count path operations, persisted JSON, and process memory")
+    parser.add_argument("--record-writes", type=int, default=0, help="persist synthetic usage every N producer events; zero disables")
     parser.add_argument("--stop-during", action="store_true", help="stop only the selected Run halfway through production")
     parser.add_argument("--workspace-load", choices=("none", "concurrent", "pinned"), default="concurrent",
                         help="pin a warm scan outside the shared Condition to prove overlap with confirmation and stop")
@@ -496,7 +538,8 @@ if __name__ == "__main__":
     parser.add_argument("--trials", type=int, default=1, help="one isolated project per trial per mode; JSON lines")
     args = parser.parse_args()
     if not (args.parallel <= args.saved <= 1000 and 1 <= args.events <= 1000 and 0 <= args.payload <= 65536
-            and 0 <= args.pace_ms <= 100 and 0 <= args.slow_ms <= 50 and 1 <= args.trials <= 100):
+            and 0 <= args.pace_ms <= 100 and 0 <= args.slow_ms <= 50 and 1 <= args.trials <= 100
+            and 0 <= args.record_writes <= args.events):
         parser.error("invalid load bounds")
     if (args.stop_during and args.events < 2) or (args.workspace_load == "pinned" and not args.stop_during):
         parser.error("mid-production stop requires at least two events; pinned workspace requires --stop-during")

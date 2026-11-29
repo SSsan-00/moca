@@ -143,6 +143,16 @@ jobs:
             throw 'Missing live stop, peer isolation, replay or overlap evidence.'
           }
           $manager | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath "$out/manager.json" -Encoding UTF8
+          $storage = Invoke-Probe 'Stored Run I/O' @("$root/manager_probe.py", '--parallel', '1', '--saved', '5',
+            '--events', '16', '--stop-during', '--storage-probe', '--storage', 'rich', '--record-writes', '4') 1
+          if ($storage.workspaceCold.scanCalls.resolveWorktreeRoot -lt 5 -or
+              $storage.workspaceWarmIdle.scanCalls.resolveWorktree -lt 5 -or
+              $storage.workspaceCold.storage.runJsonRead.calls -lt 5 -or
+              $storage.storage.counts.otherThreads.runJsonReplace.calls -lt 2 -or
+              $storage.storage.memoryAfter.working_set_bytes -le 0) {
+            throw 'Stored Run I/O probe did not measure the real validation and persistence paths.'
+          }
+          $storage | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath "$out/storage-smoke.json" -Encoding UTF8
           $legacy = Invoke-Probe 'Legacy benchmark' @("$root/benchmark.py", '--chrome', $chrome) 1
           if ($legacy.sseEvents -ne 150 -or $legacy.visibleDigest -notmatch '^[0-9a-f]{64}$') {
             throw 'Legacy benchmark failed to confirm the original event count and display digest.'
@@ -227,5 +237,6 @@ jobs:
             ${{ runner.temp }}/moca-sse-probe/legacy.json
             ${{ runner.temp }}/moca-sse-probe/manager.json
             ${{ runner.temp }}/moca-sse-probe/manager-expanded.json
+            ${{ runner.temp }}/moca-sse-probe/storage-smoke.json
           if-no-files-found: error
           retention-days: 5
