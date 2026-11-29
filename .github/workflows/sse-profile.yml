@@ -108,7 +108,7 @@ jobs:
               throw "$Name failed. No measurement will be published."
             }
             $json = @($log | ForEach-Object { "$_" } | Where-Object { $_.StartsWith('{') } |
-              ForEach-Object { ConvertFrom-Json -InputObject $_ -Depth 50 })
+              ForEach-Object { ConvertFrom-Json -InputObject $_ -Depth 50 -AsHashtable })
             if ($json.Count -ne $Rows) { throw "$Name returned the wrong number of measurement rows." }
             Write-Host "$($Name): captured $Rows synthetic measurement row(s)."
             return $json
