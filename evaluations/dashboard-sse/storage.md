@@ -12,5 +12,11 @@ python -B evaluations/dashboard-sse/manager_probe.py --parallel 5 --saved 1000 -
 - `workspaceCold`、`workspaceWarmIdle`、`workspaceWarm` を分離。HTTP全体と、共通worktree root／個別worktree／run root／Runディレクトリの `Path.resolve`、属性 `lstat`、JSONの読込と検証、一覧走査、ビュー更新、行組立の回数と時間を集計します。保存側はrun.json読込み、仮ファイル書込み、置換、およびロックファイルopen＋取得／保持。JSONバイトは論理UTF-8量であり、実ディスク転送量や圧縮サイズではありません。入れ子の区間は足し引きしません。
 - CPUは同じPythonプロセスの総量（HTTP・ワーカーを含む）。Windowsのworking set/private bytesはリクエスト前後のスナップショットで、サービス全体のピークやメモリリークとは区別します。一覧実処理だけでなくPythonの計時・検証も含み、`--compare-overhead` では両モードのウォームアップ後にABBA順で比較します。
 - キャッシュが温まった後にrun.jsonを変えずworktreeを同一Run名の外部ジャンクションへ差し替えても、一覧・操作時とも拒否されることを検証します。拒否時の原本と外部ファイルを変更しないこと、実体を戻すと再表示できることも確認。既存の並行保存、設定変更、再起動・保存失敗・SSE履歴と同じ必須CIを使用します。
+- 同じ走査中でも、2件の検証の間に設定文字列が同一のまま共通rootのジャンクションを別ディレクトリへ向けられます。外向き通信なしの実NTFS回帰では、切替前だけ1件を受理し、切替後に検証した2件目を除外。次の照会では両方が除外され、いずれのrun.jsonも変更しませんでした。共通rootを1度だけ解決した値の無条件再利用は、この検証契約を保てません。
+- 並行保存・古い一覧結果優先の防止は [workspace list tests](../../tests/runs/test_workspace_list_cache.py)、保存中断と再起動は [Windows fault tests](../../tests/runs/test_windows_recovery_faults.py)・[editor recovery tests](../../tests/editor/test_editor_save_recovery.py) の既存回帰で検証します。未対応旧形式の補完や、重要状態の保存省略は対象外です。
 
-結果は同一runner、fixture、コミットで揃え、反復回数、未実施の条件、安全性と採用判断を追記します。
+大規模反復はワークフロー `Dashboard SSE probe` の手動実行で `stored_run_io` を選びます。`expanded` は #351 のブラウザ側計測用で、通常PRの試験は保存5件のスモークだけです。
+
+## 5件スモーク
+
+[隔離Windowsスモーク](https://github.com/SSsan-00/moca/actions/runs/46223787661)、PR head `c63b0b8`（マージ用コミット `492644a`）、Python 3.13.17。大履歴・保存5件・1並列・16発行の途中停止で、一覧初回にrun.jsonを5件／60,476論理UTF-8 B読み、ウォーム・発行なしではJSON再読0件でした。warmでも共通rootと個別worktreeを各5回解決。合成使用量の保存と通常の停止を含む原子的置換4回、エラー0を観測しました。この1回の応答時間は性能比較には使いません。既存のChromium・SSE履歴・エディタスモークも同じジョブで成功しました。

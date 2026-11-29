@@ -11,6 +11,10 @@ on:
         description: Run larger synthetic workloads as well (not a performance gate)
         type: boolean
         default: false
+      stored_run_io:
+        description: Compare storage and path checks with saved Run directories (not a performance gate)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +22,7 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: ${{ (inputs.expanded || inputs.stored_run_io) && 25 || 12 }}
     env:
       POWERSHELL_TELEMETRY_OPTOUT: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -26,7 +30,7 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
       MOCA_EXPANDED: ${{ inputs.expanded || false }}
-      MOCA_STORAGE_ONCE: "true"
+      MOCA_STORED_RUN_IO: ${{ inputs.stored_run_io || false }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -145,11 +149,13 @@ jobs:
           }
           $manager | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath "$out/manager.json" -Encoding UTF8
           $storage = Invoke-Probe 'Stored Run I/O' @("$root/manager_probe.py", '--parallel', '1', '--saved', '5',
-            '--events', '16', '--stop-during', '--storage-probe', '--storage', 'rich', '--record-writes', '4') 1
+            '--events', '16', '--stop-during', '--workspace-load', 'pinned',
+            '--storage-probe', '--storage', 'rich', '--record-writes', '4') 1
           if ($storage.workspaceCold.scanCalls.resolveWorktreeRoot -lt 5 -or
               $storage.workspaceWarmIdle.scanCalls.resolveWorktree -lt 5 -or
               $storage.workspaceCold.storage.runJsonRead.calls -lt 5 -or
               $storage.storage.counts.otherThreads.runJsonReplace.calls -lt 2 -or
+              $storage.savesDuringWorkspaceHttp -lt 1 -or
               $storage.storage.memoryAfter.working_set_bytes -le 0) {
             throw 'Stored Run I/O probe did not measure the real validation and persistence paths.'
           }
@@ -185,7 +191,7 @@ jobs:
           }
           $editor | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/editor.json" -Encoding UTF8
 
-          if ($env:MOCA_EXPANDED -eq 'true' -or $env:MOCA_STORAGE_ONCE -eq 'true') {
+          if ($env:MOCA_STORED_RUN_IO -eq 'true') {
             $matrix = [ordered]@{}
             $baseArgs = @("$root/manager_probe.py", '--events', '64', '--stop-during', '--workspace-load', 'concurrent', '--storage-probe')
             $cases = @(5,50,100,380,1000 | ForEach-Object {
@@ -247,7 +253,8 @@ jobs:
             $matrix | ConvertTo-Json -Depth 25 | Set-Content -LiteralPath "$out/manager-expanded.json" -Encoding UTF8
           }
           $metadata = @{commit=(git rev-parse HEAD); python=(python --version); node=(node --version);
-            runner=$env:RUNNER_OS; chrome=(Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion; expanded=$env:MOCA_EXPANDED}
+            runner=$env:RUNNER_OS; chrome=(Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion;
+            expanded=$env:MOCA_EXPANDED; storedRunIo=$env:MOCA_STORED_RUN_IO}
           $metadata | ConvertTo-Json | Set-Content -LiteralPath "$out/environment.json" -Encoding UTF8
 
       - uses: actions/upload-artifact@v4

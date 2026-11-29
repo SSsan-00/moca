@@ -43,8 +43,10 @@ class Agent:
         self.finished = [Event() for _ in self.entered]
         self.release = Event()
         self.stop_gate, self.peer_load, self.peer_gate = Event(), Event(), Event()
+        self.allow_save, self.selected_saved = Event(), Event()
         self.counts = [0 for _ in self.entered]
         self.events = [[] for _ in self.entered]
+        self.saves = [[] for _ in self.entered]
         self.exited_at = [None for _ in self.entered]
 
     def __call__(self, command, completion, token, targets, **kwargs):
@@ -68,9 +70,15 @@ class Agent:
                                      "detail": "x" * self.args.payload})
                 self.counts[index] += 1
                 if self.args.record_writes and (i + 1) % self.args.record_writes == 0:
+                    if index == 0 and self.args.workspace_load == "pinned":
+                        wait(self.allow_save, "fixture did not release concurrent saver")
+                    started = perf_counter_ns()
                     record_path = self.run_root / self.run_ids[index] / "run.json"
                     with run_records.edit_run_record(record_path) as (_, changes):
                         changes["token_usage"] = [usage_row(i + 1)]
+                    self.saves[index].append((started - self.probe.origin, self.probe.now()))
+                    if index == 0:
+                        self.selected_saved.set()
                 if self.args.stop_during:
                     self.events[index].append(perf_counter_ns())
                 if self.args.pace_ms and (i + 1) % 5 == 0:
@@ -295,6 +303,13 @@ def milliseconds(start, end):
     return (end - start) / 1e6
 
 
+def intersecting_saves(workspace, saves):
+    if workspace is None:
+        return 0
+    start, end = workspace["intervalNs"]
+    return sum(begin < end and start < finish for worker in saves for begin, finish in worker)
+
+
 @contextmanager
 def trace_stop_edits(committed):
     original = dashboard_module.edit_run_record
@@ -382,6 +397,7 @@ def exercise(args):
                 agent.release.set()
                 agent.peer_load.set()
                 agent.peer_gate.set()
+                agent.allow_save.set()
                 workspace_probe.resume.set()
                 for run in ids:
                     view = manager.get(run)
@@ -421,6 +437,10 @@ def exercise(args):
             agent.release.set()
             workspace_probe.pin = args.workspace_load == "pinned"
             warm = None if args.workspace_load == "none" else pool.submit(workspace, False)
+            if workspace_probe.pin and args.record_writes:
+                wait(workspace_probe.entered, "workspace did not reach the concurrent save gate")
+                agent.allow_save.set()
+                wait(agent.selected_saved, "selected Run did not complete a save during the pinned list request")
             if args.stop_during:
                 wait(agent.stop_gate, "selected run did not reach mid-production stop gate")
                 if workspace_probe.pin:
@@ -502,10 +522,14 @@ def exercise(args):
                                "publishStartNs": event["startNs"], "lock": locks.get(event["lockId"])}
     for stream in streams:
         del stream["stop"], stream["ready"]
+    saves_during_workspace = intersecting_saves(warmed, agent.saves)
+    if args.workspace_load == "pinned" and args.record_writes and not saves_during_workspace:
+        raise AssertionError("the durable record save did not overlap the list request")
     if stage_data:
         del stage_data["records"]
     return {"parallel": args.parallel, "saved": args.saved, "eventsPerRun": args.events,
             "storageFixture": args.storage, "recordWriteEvery": args.record_writes, "storage": storage_report,
+            "saveIntervalsNs": agent.saves, "savesDuringWorkspaceHttp": saves_during_workspace,
             "emitted": agent.counts, "stopDuringProduction": args.stop_during, "workspaceLoad": args.workspace_load,
             "payloadChars": args.payload, "paceEveryFiveMs": args.pace_ms, "readerDelayMs": args.slow_ms,
             "workspaceCold": cold, "workspaceWarmIdle": idle, "workspaceWarm": warmed,
@@ -543,6 +567,8 @@ if __name__ == "__main__":
         parser.error("invalid load bounds")
     if (args.stop_during and args.events < 2) or (args.workspace_load == "pinned" and not args.stop_during):
         parser.error("mid-production stop requires at least two events; pinned workspace requires --stop-during")
+    if args.workspace_load == "pinned" and args.record_writes > args.events // 2:
+        parser.error("pinned workspace needs a save before the mid-production checkpoint")
     if args.compare_overhead and (args.no_probe or args.trials % 2):
         parser.error("--compare-overhead needs even --trials and cannot be combined with --no-probe")
     modes = [args.no_probe] * args.trials

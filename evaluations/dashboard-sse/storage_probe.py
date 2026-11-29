@@ -20,12 +20,14 @@ class StorageProbe:
         trees = Path(config["worktree_root"])
         resolve, lstat = Path.resolve, Path.lstat
         read_text, write_text, replace = Path.read_text, Path.write_text, Path.replace
+        run_roots = {run_root, resolve(run_root)}
+        tree_roots = {trees, resolve(trees)}
 
         def resolved(path, *args, **kwargs):
             if not hasattr(workspace.current, "spans"):
                 return resolve(path, *args, **kwargs)
-            stage = ("resolveWorktreeRoot" if path == trees else "resolveWorktree" if path.parent == trees
-                     else "resolveRunRoot" if path == run_root else "resolveRunDirectory" if path.parent == run_root
+            stage = ("resolveWorktreeRoot" if path in tree_roots else "resolveWorktree" if path.parent in tree_roots
+                     else "resolveRunRoot" if path in run_roots else "resolveRunDirectory" if path.parent in run_roots
                      else "resolveOther")
             return workspace.measure(stage, resolve, path, *args, **kwargs)
 
@@ -35,7 +37,7 @@ class StorageProbe:
             return workspace.measure("pathLstat", lstat, path, *args, **kwargs)
 
         def record_path(path, suffix):
-            return path.name == suffix and path.parent.parent == run_root
+            return path.name == suffix and path.parent.parent in run_roots
 
         def read(path, *args, **kwargs):
             if not record_path(path, "run.json"):
