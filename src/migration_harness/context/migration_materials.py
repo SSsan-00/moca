@@ -11,7 +11,7 @@ from . import php_literals
 from .. import files as harness_files
 from ..execution import check_cancelled, report_activity
 from ..files import safe_target
-from ..rules.rule_materials import detail_index, render_guidelines, saved_rule_entries
+from ..rules.rule_materials import render_guidelines
 from ..runs.worktree_targets import target_hash
 from .context_evidence import boundary_hints
 
@@ -72,12 +72,7 @@ def stage_migration_materials(
     materials = manifest.get("materials")
     if not isinstance(materials, dict):
         raise ValueError("capsule/manifest.json: missing or invalid material versions; start a new Run")
-    saved_rule_entries(manifest)
-    omitted = set(excluded)
-    # Noneは選別なし、空集合は「該当する詳細なし」。後者では前回置いた詳細も取り除く。
-    if selected is not None:
-        omitted.update({item["file"] for item in detail_index(manifest)} - selected)
-        omitted.add("rules.json")
+    material_paths = []
     for name, digest in materials.items():
         if not re.fullmatch(r"shared\.md|references\.json|rules\.json|(?:reference|rule)-\d+\.txt", name):
             raise ValueError("invalid migration material filename")
@@ -85,16 +80,25 @@ def stage_migration_materials(
         destination = safe_target(agent_root, Path(".migration-materials") / name)
         if target_hash(source) != digest or not source.is_file():
             raise ValueError(f"saved migration material changed or is missing: {name}")
-        if name in omitted:
+        material_paths.append((name, digest, source, destination))
+    staged_rules = set()
+    rendered_rules = []
+    text = render_guidelines(capsule / "materials", manifest, targets=targets, selected=selected,
+                             supplied_rules=rendered_rules if supplied_rules is not None else None,
+                             excluded=excluded, staged_rules=staged_rules)
+    for name, digest, source, destination in material_paths:
+        if (name == "rules.json" and selected is not None
+                or name.startswith("rule-") and name not in staged_rules):
             destination.unlink(missing_ok=True)
             continue
         if target_hash(destination) != digest:
             destination.parent.mkdir(exist_ok=True)
             shutil.copyfile(source, destination)
+            if target_hash(destination) != digest:
+                destination.unlink(missing_ok=True)
+                raise ValueError(f"saved migration material changed or is missing: {name}")
     instructions = ""
     guidelines = safe_target(agent_root, Path(".migration-materials/guidelines.md"))
-    text = render_guidelines(capsule / "materials", manifest, targets=targets, selected=selected,
-                             supplied_rules=supplied_rules, excluded=excluded)
     if text:
         guidelines.parent.mkdir(exist_ok=True)
         guidelines.write_text(text, encoding="utf-8", newline="")
@@ -130,6 +134,8 @@ def stage_migration_materials(
             'behavior around the diagnostic. Search and read relevant lines in small ranges. Preserve existing '
             'values and output unless the actual PHP requires a change. '
         )
+    if supplied_rules is not None:
+        supplied_rules.extend(rendered_rules)
     return instructions
 
 
