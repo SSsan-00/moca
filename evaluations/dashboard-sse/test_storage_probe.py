@@ -49,7 +49,7 @@ class StorageProbeTests(TestCase):
             self.assertEqual(warm_counts["resolveWorktree"], 3)
             self.assertEqual(warm_counts["saved_object"], 0)
             self.assertEqual(storage.report()["workspace"], disk_counts)
-            run_path = root / "runs" / str(UUID(int=1)) / "run.json"
+            run_path = physical.resolve() / str(UUID(int=1)) / "run.json"
             with edit_run_record(run_path) as (_, changes):
                 changes["status"] = "prepared"
             recorded = storage.report()["otherThreads"]

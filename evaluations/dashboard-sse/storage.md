@@ -20,3 +20,5 @@ python -B evaluations/dashboard-sse/manager_probe.py --parallel 5 --saved 1000 -
 ## 5件スモーク
 
 [隔離Windowsスモーク](https://github.com/SSsan-00/moca/actions/runs/46223787661)、PR head `c63b0b8`（マージ用コミット `492644a`）、Python 3.13.17。大履歴・保存5件・1並列・16発行の途中停止で、一覧初回にrun.jsonを5件／60,476論理UTF-8 B読み、ウォーム・発行なしではJSON再読0件でした。warmでも共通rootと個別worktreeを各5回解決。合成使用量の保存と通常の停止を含む原子的置換4回、エラー0を観測しました。この1回の応答時間は性能比較には使いません。既存のChromium・SSE履歴・エディタスモークも同じジョブで成功しました。
+
+[一覧／保存の同時性を確かめるスモーク](https://github.com/SSsan-00/moca/actions/runs/46224897829)（PR head `358f317`）では、共有Conditionの外で実一覧走査を一時停止し、保存を許可します。同じPython単調時計上、走査を止めた752.659–1027.675msの内側で2件の実 `edit_run_record` が開始・完了（752.745–754.548ms、767.243–769.387ms）。SSEは17件、欠け0、停止記録の保存を確認しました。人工待ち275.016msは**一覧性能値ではありません**。自然な負荷での `savesDuringWorkspaceHttp` はHTTP区間との交差数であり、下位の個別path resolveの全区間と重なったことまでは示しません。
