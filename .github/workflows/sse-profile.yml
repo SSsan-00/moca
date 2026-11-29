@@ -18,14 +18,14 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     env:
       POWERSHELL_TELEMETRY_OPTOUT: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       GCM_TELEMETRY_DISABLED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
-      MOCA_EXPANDED: ${{ inputs.expanded || false }}
+      MOCA_EXPANDED: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -175,12 +175,32 @@ jobs:
           $editor | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/editor.json" -Encoding UTF8
 
           if ($env:MOCA_EXPANDED -eq 'true') {
-            foreach ($count in @(320, 1000)) {
-              $prefix = Join-Path $out "mixed$count"
-              $null = Invoke-Probe "Mixed SSE $count" @("$root/latency.py", '--chrome', $chrome, '--runs', '5',
-                '--events', "$count", '--detail-copies', '256', '--output', $prefix) 1
-              Write-LatencySummary $prefix "$out/mixed$count.summary.json"
+            foreach ($case in @(
+              @{name='320-tail'; events='320'; tab='progress'; scroll='tail'},
+              @{name='320-history'; events='320'; tab='progress'; scroll='history'},
+              @{name='320-editor'; events='320'; tab='editor'; scroll='tail'},
+              @{name='320-runs'; events='320'; tab='runs'; scroll='tail'},
+              @{name='1000-tail'; events='1000'; tab='progress'; scroll='tail'}
+            )) {
+              $prefix = Join-Path $out ("mixed" + $case.name)
+              $null = Invoke-Probe ("Mixed SSE " + $case.name) @("$root/latency.py", '--chrome', $chrome, '--runs', '5',
+                '--events', $case.events, '--tab', $case.tab, '--scroll', $case.scroll, '--detail-copies', '256',
+                '--trace', '--output', $prefix) 1
+              Write-LatencySummary $prefix ($prefix + ".summary.json")
             }
+            $matrix = [ordered]@{}
+            foreach ($saved in @(5, 50, 100, 380, 1000)) {
+              $matrix["saved-$saved"] = @(Invoke-Probe "Fixed load ($saved saved)" @(
+                "$root/manager_probe.py", '--parallel', '5', '--saved', "$saved", '--events', '64',
+                '--stop-during', '--workspace-load', 'concurrent', '--trials', '20') 20)
+            }
+            $matrix['parallel-1'] = @(Invoke-Probe 'Fixed load (1 parallel)' @(
+              "$root/manager_probe.py", '--parallel', '1', '--saved', '5', '--events', '64',
+              '--stop-during', '--workspace-load', 'concurrent', '--trials', '20') 20)
+            $matrix['overhead-abba'] = @(Invoke-Probe 'Probe-cost ABBA' @(
+              "$root/manager_probe.py", '--parallel', '5', '--saved', '5', '--events', '64',
+              '--stop-during', '--workspace-load', 'concurrent', '--compare-overhead', '--trials', '20') 40)
+            $matrix | ConvertTo-Json -Depth 25 | Set-Content -LiteralPath "$out/manager-expanded.json" -Encoding UTF8
           }
           $metadata = @{commit=(git rev-parse HEAD); python=(python --version); node=(node --version);
             runner=$env:RUNNER_OS; chrome=(Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion; expanded=$env:MOCA_EXPANDED}
@@ -196,5 +216,6 @@ jobs:
             ${{ runner.temp }}/moca-sse-probe/history.json
             ${{ runner.temp }}/moca-sse-probe/legacy.json
             ${{ runner.temp }}/moca-sse-probe/manager.json
+            ${{ runner.temp }}/moca-sse-probe/manager-expanded.json
           if-no-files-found: error
           retention-days: 5
