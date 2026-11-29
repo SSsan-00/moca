@@ -11,21 +11,31 @@ on:
         description: Run larger synthetic workloads as well (not a performance gate)
         type: boolean
         default: false
+      stored_run_io:
+        description: Compare storage and path checks with saved Run directories (not a performance gate)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   smoke:
+    name: ${{ matrix.storage == 'off' && 'smoke' || format('Stored Run I/O ({0})', matrix.storage) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        storage: ${{ fromJSON((inputs.stored_run_io && inputs.expanded && '["off","sizes","fixtures","overhead"]') || (inputs.stored_run_io && '["sizes","fixtures","overhead"]') || '["off"]') }}
     runs-on: windows-latest
-    timeout-minutes: ${{ inputs.expanded && 25 || 12 }}
+    timeout-minutes: ${{ (inputs.expanded || matrix.storage != 'off') && 25 || 12 }}
     env:
       POWERSHELL_TELEMETRY_OPTOUT: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       GCM_TELEMETRY_DISABLED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
-      MOCA_EXPANDED: ${{ inputs.expanded || false }}
+      MOCA_EXPANDED: ${{ (inputs.expanded && matrix.storage == 'off') || false }}
+      MOCA_STORED_RUN_IO: ${{ matrix.storage }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,6 +153,18 @@ jobs:
             throw 'Missing live stop, peer isolation, replay or overlap evidence.'
           }
           $manager | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath "$out/manager.json" -Encoding UTF8
+          $storage = Invoke-Probe 'Stored Run I/O' @("$root/manager_probe.py", '--parallel', '1', '--saved', '5',
+            '--events', '16', '--stop-during', '--workspace-load', 'pinned',
+            '--storage-probe', '--storage', 'rich', '--record-writes', '4') 1
+          if ($storage.workspaceCold.scanCalls.resolveWorktreeRoot -lt 5 -or
+              $storage.workspaceWarmIdle.scanCalls.resolveWorktree -lt 5 -or
+              $storage.workspaceCold.storage.runJsonRead.calls -lt 5 -or
+              $storage.storage.counts.otherThreads.runJsonReplace.calls -lt 2 -or
+              $storage.savesDuringWorkspaceHttp -lt 1 -or
+              $storage.storage.memoryAfter.working_set_bytes -le 0) {
+            throw 'Stored Run I/O probe did not measure the real validation and persistence paths.'
+          }
+          $storage | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath "$out/storage-smoke.json" -Encoding UTF8
           $legacy = Invoke-Probe 'Legacy benchmark' @("$root/benchmark.py", '--chrome', $chrome) 1
           if ($legacy.sseEvents -ne 150 -or $legacy.visibleDigest -notmatch '^[0-9a-f]{64}$') {
             throw 'Legacy benchmark failed to confirm the original event count and display digest.'
@@ -173,6 +195,35 @@ jobs:
             }
           }
           $editor | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/editor.json" -Encoding UTF8
+
+          if ($env:MOCA_STORED_RUN_IO -ne 'off') {
+            $baseArgs = @("$root/manager_probe.py", '--events', '64', '--stop-during', '--workspace-load', 'concurrent', '--storage-probe')
+            $cases = @()
+            if ($env:MOCA_STORED_RUN_IO -eq 'sizes') {
+              $cases = @(5,50,100,380,1000 | ForEach-Object {
+                @{name="existing-$_"; parallel='5'; saved="$_"; storage='existing'; writes='0'}
+              })
+            } elseif ($env:MOCA_STORED_RUN_IO -eq 'fixtures') {
+              $cases = @(
+                @{name='minimal-1000'; parallel='5'; saved='1000'; storage='minimal'; writes='0'},
+                @{name='existing-1000'; parallel='5'; saved='1000'; storage='existing'; writes='0'},
+                @{name='rich-1000'; parallel='5'; saved='1000'; storage='rich'; writes='0'},
+                @{name='rich-save-1000'; parallel='5'; saved='1000'; storage='rich'; writes='8'},
+                @{name='existing-single-1000'; parallel='1'; saved='1000'; storage='existing'; writes='0'}
+              )
+            } elseif ($env:MOCA_STORED_RUN_IO -eq 'overhead') {
+              $samples = @(Invoke-Probe 'Stored Run probe-cost ABBA' ($baseArgs + @(
+                '--parallel', '5', '--saved', '1000', '--storage', 'existing', '--compare-overhead', '--trials', '20')) 40)
+              $samples | ConvertTo-Json -Depth 25 | Set-Content -LiteralPath "$out/storage-case-overhead-abba.json" -Encoding UTF8
+            }
+            foreach ($case in $cases) {
+              $samples = @(Invoke-Probe ("Stored Run I/O " + $case.name) ($baseArgs + @(
+                '--parallel', $case.parallel, '--saved', $case.saved, '--storage', $case.storage,
+                '--record-writes', $case.writes, '--trials', '21')) 21)
+              @($samples | Select-Object -Skip 1) | ConvertTo-Json -Depth 25 |
+                Set-Content -LiteralPath "$out/storage-case-$($case.name).json" -Encoding UTF8
+            }
+          }
 
           if ($env:MOCA_EXPANDED -eq 'true') {
             $prefix = Join-Path $out 'scroll-abba'
@@ -213,12 +264,14 @@ jobs:
             $matrix | ConvertTo-Json -Depth 25 | Set-Content -LiteralPath "$out/manager-expanded.json" -Encoding UTF8
           }
           $metadata = @{commit=(git rev-parse HEAD); python=(python --version); node=(node --version);
-            runner=$env:RUNNER_OS; chrome=(Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion; expanded=$env:MOCA_EXPANDED}
+            runner=$env:RUNNER_OS; chrome=(Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion;
+            expanded=$env:MOCA_EXPANDED; storedRunIo=$env:MOCA_STORED_RUN_IO}
           $metadata | ConvertTo-Json | Set-Content -LiteralPath "$out/environment.json" -Encoding UTF8
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
-          name: dashboard-sse-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
+          name: dashboard-sse-synthetic-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.storage }}
           path: |
             ${{ runner.temp }}/moca-sse-probe/*.summary.json
             ${{ runner.temp }}/moca-sse-probe/editor.json
@@ -227,5 +280,7 @@ jobs:
             ${{ runner.temp }}/moca-sse-probe/legacy.json
             ${{ runner.temp }}/moca-sse-probe/manager.json
             ${{ runner.temp }}/moca-sse-probe/manager-expanded.json
+            ${{ runner.temp }}/moca-sse-probe/storage-smoke.json
+            ${{ runner.temp }}/moca-sse-probe/storage-case-*.json
           if-no-files-found: error
           retention-days: 5

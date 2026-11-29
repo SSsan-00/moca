@@ -1,12 +1,14 @@
 import json
+import os
 from pathlib import Path
+from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import UUID
 
-from migration_harness.runs import run_manager
+from migration_harness.runs import run_manager, run_records
 from migration_harness.web.dashboard import Dashboard
 from migration_harness.runs.run_manager import RunManager
 
@@ -40,6 +42,15 @@ class WorkspaceListCacheTests(TestCase):
         temporary = self.path.with_suffix(".new")
         temporary.write_text(json.dumps(self.record), encoding="utf-8")
         temporary.replace(self.path)
+
+    def junction(self, link, destination):
+        result = run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(destination)],
+                     capture_output=True, check=False)
+        if result.returncode:
+            if os.environ.get("GITHUB_ACTIONS") != "true":
+                self.skipTest("fixture could not create a real junction")
+            self.fail("Windows CI could not create the junction fixture")
+        self.assertTrue(getattr(link.lstat(), "st_reparse_tag", 0))
 
     def test_single_read_on_open_reuse_update_hide_usage_and_removal(self):
         with patch.object(run_manager, "load_dashboard_record", wraps=run_manager.load_dashboard_record) as load:
@@ -95,6 +106,77 @@ class WorkspaceListCacheTests(TestCase):
         self.assertEqual(len(self.manager.workspace()["runs"]), 1)
         self.config["units"] = [{"id": "one", "source": "source.php", "target": "Other.cs", "targets": ["Other.cs"]}]
         self.assertEqual(self.manager.workspace()["runs"], [])
+
+    @skipUnless(os.name == "nt", "native NTFS junction test")
+    def test_worktree_junction_invalidates_hot_record_without_editing_it(self):
+        tree = Path(self.record["worktree_path"])
+        tree.mkdir(parents=True)
+        before = self.path.read_bytes()
+        stamp = self.manager._list_stamp(self.path)
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
+        outside = self.root / "outside" / self.run_id
+        outside.mkdir(parents=True)
+        (outside / "keep.txt").write_bytes(b"untouched")
+        tree.rename(tree.with_name("original"))
+        self.junction(tree, outside)
+        try:
+            self.assertEqual(self.manager._list_stamp(self.path), stamp)
+            self.assertEqual(self.manager.workspace()["runs"], [])
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                run_records.load_saved_run(self.config, self.run_id)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual((outside / "keep.txt").read_bytes(), b"untouched")
+        finally:
+            tree.rmdir()
+        tree.with_name("original").rename(tree)
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
+
+    @skipUnless(os.name == "nt", "native NTFS junction test")
+    def test_common_root_can_change_between_two_cached_records_in_one_scan(self):
+        physical = Path(self.config["worktree_root"])
+        Path(self.record["worktree_path"]).mkdir(parents=True)
+        other_id = str(UUID(int=2))
+        other_path = self.path.parent.parent / other_id / "run.json"
+        other_path.parent.mkdir()
+        other_tree = physical / other_id
+        other_tree.mkdir()
+        other_path.write_text(json.dumps({**self.record, "run_id": other_id, "worktree_path": str(other_tree)}),
+                              encoding="utf-8")
+        alternate = self.root / "alternate"
+        alternate.mkdir()
+        link = self.root / "worktrees"
+        self.junction(link, physical)
+        self.config["worktree_root"] = str(link)
+        checked = []
+        validate = run_manager.validate_dashboard_worktree
+
+        def validate_then_move(config, run_id, record):
+            checked.append(run_id)
+            validate(config, run_id, record)
+            if len(checked) == 1:
+                link.rmdir()
+                self.junction(link, alternate)
+
+        before = [p.read_bytes() for p in (self.path, other_path)]
+        try:
+            self.assertEqual(len(self.manager.workspace()["runs"]), 2)
+            with patch.object(run_manager, "validate_dashboard_worktree", side_effect=validate_then_move):
+                rows = self.manager.workspace()["runs"]
+            self.assertEqual(len(checked), 2)
+            self.assertEqual([row["run_id"] for row in rows], checked[:1])
+            self.assertEqual(self.manager.workspace()["runs"], [])
+            self.assertEqual([p.read_bytes() for p in (self.path, other_path)], before)
+        finally:
+            if link.exists():
+                link.rmdir()
+
+    def test_access_denied_during_warm_validation_preserves_saved_record(self):
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
+        before = self.path.read_bytes()
+        with patch.object(run_manager, "validate_dashboard_worktree", side_effect=PermissionError("fixture")):
+            self.assertEqual(self.manager.workspace()["runs"], [])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(self.manager.workspace()["runs"]), 1)
 
     def test_resume_actions_follow_saved_gates_without_progress_change(self):
         self.config["checker_command"] = None
