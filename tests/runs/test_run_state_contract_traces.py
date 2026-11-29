@@ -1,21 +1,29 @@
 """Real persisted projections; only external build/checker and fault cut points are controlled."""
 from contextlib import ExitStack
+from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from tests.support.fixtures import SavedRunFixture, stub_syntax_diagnostics
+from tests.support.fixtures import HarnessCase, SavedRunFixture, stub_syntax_diagnostics
 from migration_harness import execution, workflow
+from migration_harness.config import load_config
+from migration_harness.junie import junie_cli
 from migration_harness.runs.run_manager import RunManager
-from migration_harness.web import dashboard_editor
+from migration_harness.web import dashboard, dashboard_editor
 from migration_harness.web.dashboard import Dashboard
+from migration_harness.web.dashboard_settings import read_settings, save_settings_file
 from tests.runs.test_run_state_contract_models import (
     ALL, Approval, Completion, Queue, Restore, Save, approval_steps, complete_steps, queue_steps,
     restore_steps, save_steps,
+)
+from tests.runs.test_run_state_queue_settings_model import (
+    BAD_SETTINGS, MISSING, QueuedSettings, set_action, settings_steps,
 )
 
 
@@ -285,3 +293,183 @@ class QueueContractTraceTests(unittest.TestCase):
             saved = json.loads(manager.queue_path.read_bytes())["jobs"]
             self.assertEqual([(j["unit_id"], j["operation_id"]) for j in saved],
                              [(unit, ids[op]) for unit, op, _ in model.jobs])
+
+
+QUEUE_SETTING_KEYS = ("junie_model", "junie_effort")
+
+
+def product_settings(pair):
+    model, effort = pair
+    return ("model-" + model.lower() if isinstance(model, str) else model, effort)
+
+
+def read_queue_settings(job):
+    return tuple(job.get(key, MISSING) for key in QUEUE_SETTING_KEYS)
+
+
+class QueueSettingsTraceTests(HarnessCase):
+    def setUp(self):
+        super().setUp()
+        (self.project / "source.php").write_text("<?php echo 42;\n", encoding="utf-8")
+        self.commit_project()
+        self.config_path = Path(self.config()["config_path"])
+        self.base_toml = self.config_path.read_text(encoding="utf-8")
+
+    def open_queue(self):
+        manager = RunManager(load_config(self.config_path), Dashboard())
+        manager.limit = 0
+        self.addCleanup(manager.close)
+        return manager
+
+    def save_options(self, manager, pair):
+        model, effort = product_settings(pair)
+        lines = [f'{key} = "{value}"' for key, value in (("model", model), ("effort", effort)) if value is not None]
+        content = self.base_toml + "\n[junie]\n" + "\n".join(lines) + "\n"
+        updated = save_settings_file(self.config_path, content, read_settings(self.config_path)[1], manager=manager)
+        # The UI blocks saves while queued; inject application of the changed file for the same-process trace.
+        manager.config.update(updated)
+
+    def queue_job(self, manager, model):
+        self.save_options(manager, model.current)
+        run_id = manager.submit({"action": "run", "unit_id": "sample"})["run_id"]
+        model = step(model, settings_steps, "accept")
+        self.assert_waiting(manager, run_id, model)
+        return run_id, model
+
+    def assert_waiting(self, manager, run_id, model):
+        self.assertEqual(list(manager.pending), [run_id])
+        saved, = json.loads(manager.queue_path.read_bytes())["jobs"]
+        self.assertEqual((saved["run_id"], saved.get("running")), (run_id, None))
+        self.assertEqual(read_queue_settings(saved), product_settings(model.disk), "SETTINGS-DISK-TRACE")
+        self.assertEqual(read_queue_settings(manager.jobs[run_id]), product_settings(model.memory), "SETTINGS-MEMORY-TRACE")
+
+    def test_launch_matches_snapshot_after_setting_changes_and_restarts(self):
+        for submitted, current, order in (
+            (("A", "high"), ("B", "high"), ("settings",)),
+            (("A", "high"), ("B", "low"), ("settings", "restart")),
+            ((None, None), ("B", "low"), ("settings", "restart", "restart")),
+            (("A", None), ("A", "high"), ("restart", "settings")),
+        ):
+            with self.subTest(submitted=submitted, current=current, order=order), ExitStack() as external:
+                manager = self.open_queue()
+                external.callback(manager.close)
+                run_id, model = self.queue_job(manager, replace(QueuedSettings(), current=submitted))
+                for operation in order:
+                    if operation == "settings":
+                        self.save_options(manager, current)
+                        model = step(model, settings_steps, set_action(current))
+                    else:
+                        manager.close()
+                        manager = self.open_queue()
+                        external.callback(manager.close)
+                        model = step(model, settings_steps, "restart")
+                    self.assertEqual(read_queue_settings(manager.config), product_settings(model.current))
+                    self.assert_waiting(manager, run_id, model)
+
+                mark, launch = [], []
+                execute = dashboard.execute_dashboard_action
+                run_process = execution.run_process
+
+                def observe(view, config, job):
+                    saved, = json.loads(manager.queue_path.read_bytes())["jobs"]
+                    mark.append((saved.get("running"), read_queue_settings(saved), read_queue_settings(config)))
+                    return execute(view, config, job)
+
+                def migrate(command, completion, token, targets, **_kwargs):
+                    launch.append(tuple(command[command.index(flag) + 1] if flag in command else None
+                                        for flag in ("--model", "--effort")))
+                    target, = targets
+                    target.write_text("class Migrated {}\n", encoding="utf-8")
+                    completion.write_text(token, encoding="utf-8")
+                    return 0
+
+                def run(args, **kwargs):
+                    return CompletedProcess(args, 0) if args[0] == "dotnet" else run_process(args, **kwargs)
+
+                external.enter_context(patch.object(dashboard, "execute_dashboard_action", side_effect=observe))
+                external.enter_context(patch.object(junie_cli, "require_interactive_cli"))
+                external.enter_context(patch.object(junie_cli, "run_interactive", side_effect=migrate))
+                external.enter_context(patch.object(execution, "run_process", side_effect=run))
+                external.enter_context(stub_syntax_diagnostics())
+                external.callback(manager.close)
+                model = step(step(model, settings_steps, "mark"), settings_steps, "launch")
+                manager.limit = 1
+                manager.start_pending()
+                with manager.condition:
+                    self.assertTrue(manager.condition.wait_for(lambda: not manager.busy, timeout=90))
+                record = json.loads((Path(manager.root) / run_id / "run.json").read_bytes())
+                self.assertEqual(record["status"], "build_succeeded")
+                self.assertEqual(mark, [(True, product_settings(model.disk), product_settings(model.selected))],
+                                 "SETTINGS-DISPATCH-TRACE")
+                self.assertEqual(read_queue_settings(record), product_settings(model.launched), "SETTINGS-RUN-TRACE")
+
+                def compare_launch(observed):
+                    self.assertEqual(observed, [product_settings(model.launched)], "SETTINGS-LAUNCH-TRACE")
+
+                compare_launch(launch)
+                with self.assertRaisesRegex(AssertionError, "SETTINGS-LAUNCH-TRACE"):
+                    compare_launch([product_settings(model.current)])
+
+    def test_refusal_retains_invalid_records_and_never_launches(self):
+        manager = self.open_queue()
+        run_id, model = self.queue_job(manager, QueuedSettings())
+        self.save_options(manager, ("B", "low"))
+        model = step(model, settings_steps, "set B/low")
+        path = manager.queue_path
+        raw = path.read_bytes()
+        for name, pair in BAD_SETTINGS.items():
+            with self.subTest(memory=name), patch.object(dashboard, "execute_dashboard_action") as launch:
+                job = manager.jobs[run_id]
+                original = job.copy()
+                self.damage(job, pair)
+                expected = step(step(model, settings_steps, "damage memory " + name), settings_steps, "mark")
+                manager.limit = 1
+                manager.start_pending()
+                self.assertEqual(manager.get(run_id).state["status"], "queue_blocked")
+                self.assertEqual(read_queue_settings(job), product_settings(expected.memory))
+                other_fields = {key: value for key, value in job.items() if key not in QUEUE_SETTING_KEYS}
+                self.assertEqual(other_fields, {key: value for key, value in original.items() if key not in QUEUE_SETTING_KEYS})
+                self.assertNotIn("running", job)
+                self.assertNotIn("config", job)
+                self.assertEqual(list(manager.pending), [run_id])
+                self.assertEqual(path.read_bytes(), raw)
+                launch.assert_not_called()
+                job.clear()
+                job.update(original)
+        original = manager.jobs[run_id].copy()
+        with (patch.object(manager, "persist", side_effect=OSError("fixture: start mark unavailable")),
+              patch.object(manager, "_defer_queue_retry"), patch.object(dashboard, "execute_dashboard_action") as launch):
+            manager.start_pending()
+            self.assert_waiting(manager, run_id, step(model, settings_steps, "mark failure"))
+            self.assertEqual(manager.jobs[run_id], original)
+            self.assertEqual(path.read_bytes(), raw)
+            launch.assert_not_called()
+        manager.close()
+        for name, pair in BAD_SETTINGS.items():
+            with self.subTest(disk=name), patch.object(RunManager, "execute") as launch:
+                saved = json.loads(raw)
+                self.damage(saved["jobs"][0], pair)
+                damaged = json.dumps(saved, indent=3).encode()
+                path.write_bytes(damaged)
+                offline = step(model, settings_steps, "shutdown")
+                expected = step(step(offline, settings_steps, "damage disk " + name), settings_steps, "restart")
+                self.assertEqual(expected.phase, "refused")
+                with self.assertRaisesRegex(ValueError, run_id):
+                    self.open_queue()
+                self.assertEqual(path.read_bytes(), damaged)
+                self.assertFalse((path.parent / run_id / "run.json").exists())
+                launch.assert_not_called()
+
+        path.write_bytes(raw)
+        manager = self.open_queue()
+        manager.submit({"action": "cancel-queued", "run_id": run_id})
+        self.assertEqual(step(model, settings_steps, "cancel").phase, "cancelled")
+        self.assertEqual(json.loads(path.read_bytes())["jobs"], [])
+
+    @staticmethod
+    def damage(job, pair):
+        for key, value in zip(QUEUE_SETTING_KEYS, product_settings(pair), strict=True):
+            if value is MISSING:
+                del job[key]
+            else:
+                job[key] = value
