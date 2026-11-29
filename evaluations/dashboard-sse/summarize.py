@@ -26,7 +26,7 @@ def summarize(page, server=None):
         "lastDomToSecondFrameMs": stats(t["frame"] - t["events"][-1]["domEnd"] for t in trials),
         "cdpRoundTripMs": stats(t["cdpRoundTrip"] for t in trials),
         "gaps": sum(t["missing"] for t in trials),
-        "handlerMs": stats(e["domEnd"] - e["received"] for e in events),
+        "handlerMs": stats(e["domEnd"] - e["handlerStart"] for e in events),
         "perEventStageMs": {key: stats(e[key] for e in events if key in e)
                             for key in ("parse", "compare", "render", "syncActions", "elapsed", "tokens",
                                         "stateLog", "activity", "append")},
@@ -35,7 +35,19 @@ def summarize(page, server=None):
                                     "ScriptDuration", "TaskDuration")},
     }
     for kind in sorted({e["kind"] for e in events}):
-        result.setdefault("handlerMsByKind", {})[kind] = stats(e["domEnd"] - e["received"] for e in events if e["kind"] == kind)
+        result.setdefault("handlerMsByKind", {})[kind] = stats(e["domEnd"] - e["handlerStart"] for e in events if e["kind"] == kind)
+    traces = [t["trace"] for t in trials if "trace" in t]
+    if traces:
+        result["tracedPerTrial"] = {
+            name: {key: stats(t.get(name, {}).get(key, 0) for t in traces) for key in ("count", "ms", "maxMs", "withStack")}
+            for name in sorted({name for t in traces for name in t})
+        }
+    if page["options"].get("compare_scroll"):
+        result["byScrollMode"] = {
+            mode: summarize({**page, "options": {**page["options"], "compare_scroll": False},
+                             "trials": [t for t in trials if t["scroll"] == mode]})
+            for mode in ("tail", "history")
+        }
     if server:
         if server["profileId"] != page["options"]["profileId"]:
             raise ValueError("browser and server artifacts are from different invocations")

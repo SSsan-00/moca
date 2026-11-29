@@ -1,0 +1,231 @@
+name: Dashboard SSE probe
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/sse-profile.yml"
+      - "evaluations/dashboard-sse/**"
+  workflow_dispatch:
+    inputs:
+      expanded:
+        description: Run larger synthetic workloads as well (not a performance gate)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: ${{ inputs.expanded && 25 || 12 }}
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      GCM_TELEMETRY_DISABLED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUTF8: "1"
+      MOCA_EXPANDED: ${{ inputs.expanded || false }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -e .
+
+      - name: Isolate synthetic probe processes to loopback
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'The probe requires a disposable GitHub-hosted Windows runner.'
+          }
+          $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path -LiteralPath $chrome -PathType Leaf)) {
+            throw 'Preinstalled Chrome was not found.'
+          }
+          $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ((Get-Service -Name MpsSvc).Status -ne 'Running' -or $profiles.Count -ne 3 -or
+              @($profiles | Where-Object Enabled -ne 'True').Count) {
+            throw 'The Windows firewall must be active on every network profile.'
+          }
+          $programs = @($chrome, (Get-Command node).Source, (Get-Command python).Source, (Get-Command git).Source)
+          $programs += @(Get-ChildItem -LiteralPath (Split-Path $chrome) -Recurse -File -Filter '*crashpad*.exe' |
+              Select-Object -ExpandProperty FullName)
+          $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
+          if ($dotnet) { $programs += $dotnet.Source }
+          $otherThanLoopback = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          $i = 0
+          foreach ($program in ($programs | Sort-Object -Unique)) {
+            $name = 'MoCA-probe-egress-' + $i
+            $i++
+            $rule = @{Name=$name; DisplayName=$name; Program=$program; Enabled='True'; Profile='Any'
+              Direction='Outbound'; Action='Block'; RemoteAddress=$otherThanLoopback}
+            New-NetFirewallRule @rule | Out-Null
+            $active = Get-NetFirewallRule -Name $name -PolicyStore ActiveStore
+            $activeProgram = [Environment]::ExpandEnvironmentVariables(($active | Get-NetFirewallApplicationFilter).Program)
+            if ($active.PrimaryStatus -ne 'OK' -or $active.Enabled -ne 'True' -or $active.Action -ne 'Block' -or
+                $active.Direction -ne 'Outbound' -or $activeProgram -ne $program) {
+              throw 'A required outbound block is not effective.'
+            }
+          }
+          # Route Chromium's non-loopback HTTP(S) to a local closed port rather than a DNS lookup.
+          if (Get-NetTCPConnection -State Listen -LocalPort 9 -ErrorAction SilentlyContinue) {
+            throw 'The Chrome deny-proxy port must be unused.'
+          }
+          $policy = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
+          if (-not (Test-Path -LiteralPath $policy)) { New-Item -Path $policy -Force | Out-Null }
+          $proxy = @{ProxyMode='fixed_servers'; ProxyServer='127.0.0.1:9'; ProxyBypassList='127.0.0.1;[::1]'} |
+            ConvertTo-Json -Compress
+          foreach ($item in @(
+            @{Name='ProxySettings'; PropertyType='String'; Value=$proxy},
+            @{Name='MetricsReportingEnabled'; PropertyType='DWord'; Value=0},
+            @{Name='DnsOverHttpsMode'; PropertyType='String'; Value='off'},
+            @{Name='NetworkPredictionOptions'; PropertyType='DWord'; Value=2}
+          )) {
+            New-ItemProperty -Path $policy @item -Force | Out-Null
+          }
+          "MOCA_PROBE_CHROME=$chrome" >> $env:GITHUB_ENV
+
+      - name: Validate synthetic dashboard and editor timings
+        env:
+          MOCA_BROWSER_LOOPBACK_ONLY: "1"
+        run: |
+          # Gate observations and correctness, not millisecond thresholds on a shared runner.
+          function Invoke-Probe([string]$Name, [string[]]$Arguments, [int]$Rows) {
+            # Keep raw browser output local: it can include the temporary dashboard capability URL.
+            $PSNativeCommandUseErrorActionPreference = $false
+            $log = & python -B @Arguments 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              $phase = ($log | ForEach-Object { "$_" } | Where-Object { $_ -match '^\[browser \+[0-9.]+s\] start ' } |
+                Select-Object -Last 1)
+              if ($phase -match '^\[browser \+[0-9.]+s\] start ([A-Za-z0-9 /-]+); last completed:') {
+                Write-Host "Last browser phase: $($Matches[1])"
+              }
+              throw "$Name failed. No measurement will be published."
+            }
+            $json = @($log | ForEach-Object { "$_" } | Where-Object { $_.StartsWith('{') } |
+              ForEach-Object { ConvertFrom-Json -InputObject $_ -Depth 50 -AsHashtable })
+            if ($json.Count -ne $Rows) { throw "$Name returned the wrong number of measurement rows." }
+            Write-Host "$($Name): captured $Rows synthetic measurement row(s)."
+            return $json
+          }
+          $root = 'evaluations/dashboard-sse'
+          $out = Join-Path $env:RUNNER_TEMP 'moca-sse-probe'
+          New-Item -Path $out -ItemType Directory | Out-Null
+          $chrome = $env:MOCA_PROBE_CHROME
+          $prefix = Join-Path $out 'mixed64'
+          $mixed = Invoke-Probe 'Mixed SSE' @("$root/latency.py", '--chrome', $chrome, '--runs', '5',
+            '--events', '64', '--condition', 'shared', '--output', $prefix) 1
+          if ($mixed.trials -ne 1 -or $mixed.eventsObserved -ne 64 -or $mixed.missing -ne 0) {
+            throw 'Expected all 64 events in the measured browser trial.'
+          }
+          function Write-LatencySummary([string]$Prefix, [string]$Summary, [int]$Expected = 1) {
+            $json = & python -B "$root/summarize.py" $Prefix
+            if ($LASTEXITCODE -ne 0) { throw 'Invalid browser/server timing artifacts.' }
+            $data = ConvertFrom-Json -InputObject ($json -join [Environment]::NewLine) -Depth 50
+            $correlation = $data.socketWriteEndToBrowserStartMs
+            if ($data.handlerMs.n -lt 1 -or $data.pageTrialMs.requestToSecondFrame.n -ne $Expected -or
+                $correlation.lower.n -lt 1 -or $correlation.lower.n -ne $correlation.upper.n) {
+              throw 'Missing browser handling, frame opportunity, or correlated server writes.'
+            }
+            $json | Set-Content -LiteralPath $Summary -Encoding UTF8
+          }
+          Write-LatencySummary $prefix "$out/mixed64.summary.json"
+          $manager = Invoke-Probe 'RunManager stop during production' @("$root/manager_probe.py", '--parallel', '5',
+            '--saved', '5', '--events', '16', '--stop-during', '--workspace-load', 'pinned') 1
+          if (($manager.emitted -join ',') -ne '8,16,16,16,16' -or
+              @($manager.streams | Where-Object { $_.unattributedGaps -ne 0 -or -not $_.sawStop }).Count -ne 0 -or
+              $manager.controlNs.stops.Count -ne 5 -or -not $manager.controlNs.overlap.workspaceGateNs) {
+            throw 'Missing live stop, peer isolation, replay or overlap evidence.'
+          }
+          $manager | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath "$out/manager.json" -Encoding UTF8
+          $legacy = Invoke-Probe 'Legacy benchmark' @("$root/benchmark.py", '--chrome', $chrome) 1
+          if ($legacy.sseEvents -ne 150 -or $legacy.visibleDigest -notmatch '^[0-9a-f]{64}$') {
+            throw 'Legacy benchmark failed to confirm the original event count and display digest.'
+          }
+          $legacy | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/legacy.json" -Encoding UTF8
+          $history = Invoke-Probe 'History replay' @("$root/history_window.py", '--chrome', $chrome) 1
+          if ($history.results.Count -ne 3 -or -not $history.nextOperationStopAccepted -or
+              -not $history.staleEventRejected -or -not $history.unsavedContentsAndSelectionAfterReconnect) {
+            throw 'History window coverage is incomplete.'
+          }
+          $history | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/history.json" -Encoding UTF8
+
+          $sizes = @('100')
+          if ($env:MOCA_EXPANDED -eq 'true') { $sizes += @('1000', '5000', '20000') }
+          $editor = @(Invoke-Probe 'Editor switches' (@("$root/editor_probe.py", '--chrome', $chrome, '--lines') + $sizes) ($sizes.Count * 3))
+          foreach ($size in $sizes) {
+            $rows = @($editor | Where-Object lines -eq ([int]$size))
+            if (($rows.kind -join ',') -ne 'cold-first-open,warm-new-model,warm-revisit') {
+              throw 'Missing cold and warm editor switch measurements.'
+            }
+            foreach ($row in $rows) {
+              if ($null -eq $row.firstSseMs -or $null -eq $row.activeModelObservedMs -or
+                  $null -eq $row.visibleLineObservedMs -or $null -eq $row.nextFrameOpportunityMs -or
+                  $row.visibleLineObservedMs -lt $row.activeModelObservedMs -or
+                  $row.nextFrameOpportunityMs -lt $row.visibleLineObservedMs) {
+                throw 'Editor observations are missing or out of order.'
+              }
+            }
+          }
+          $editor | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/editor.json" -Encoding UTF8
+
+          if ($env:MOCA_EXPANDED -eq 'true') {
+            $prefix = Join-Path $out 'scroll-abba'
+            $paired = Invoke-Probe 'Paired scroll profile' @("$root/latency.py", '--chrome', $chrome, '--runs', '5',
+              '--events', '320', '--detail-copies', '256', '--compare-scroll', '--trials', '20', '--trace', '--output', $prefix) 1
+            if ($paired.trials -ne 40 -or $paired.eventsObserved -ne 12800 -or $paired.missing -ne 0) {
+              throw 'Paired Chrome scroll trials did not retain every expected event.'
+            }
+            Write-LatencySummary $prefix "$out/scroll-abba.summary.json" 40
+          }
+
+          if ($env:MOCA_EXPANDED -eq 'true') {
+            foreach ($case in @(
+              @{name='320-tail'; events='320'; tab='progress'; scroll='tail'},
+              @{name='320-history'; events='320'; tab='progress'; scroll='history'},
+              @{name='320-editor'; events='320'; tab='editor'; scroll='tail'},
+              @{name='320-runs'; events='320'; tab='runs'; scroll='tail'},
+              @{name='1000-tail'; events='1000'; tab='progress'; scroll='tail'}
+            )) {
+              $prefix = Join-Path $out ("mixed" + $case.name)
+              $null = Invoke-Probe ("Mixed SSE " + $case.name) @("$root/latency.py", '--chrome', $chrome, '--runs', '5',
+                '--events', $case.events, '--tab', $case.tab, '--scroll', $case.scroll, '--detail-copies', '256',
+                '--trace', '--output', $prefix) 1
+              Write-LatencySummary $prefix ($prefix + ".summary.json")
+            }
+            $matrix = [ordered]@{}
+            foreach ($saved in @(5, 50, 100, 380, 1000)) {
+              $matrix["saved-$saved"] = @(Invoke-Probe "Fixed load ($saved saved)" @(
+                "$root/manager_probe.py", '--parallel', '5', '--saved', "$saved", '--events', '64',
+                '--stop-during', '--workspace-load', 'concurrent', '--trials', '20') 20)
+            }
+            $matrix['parallel-1'] = @(Invoke-Probe 'Fixed load (1 parallel)' @(
+              "$root/manager_probe.py", '--parallel', '1', '--saved', '5', '--events', '64',
+              '--stop-during', '--workspace-load', 'concurrent', '--trials', '20') 20)
+            $matrix['overhead-abba'] = @(Invoke-Probe 'Probe-cost ABBA' @(
+              "$root/manager_probe.py", '--parallel', '5', '--saved', '5', '--events', '64',
+              '--stop-during', '--workspace-load', 'concurrent', '--compare-overhead', '--trials', '20') 40)
+            $matrix | ConvertTo-Json -Depth 25 | Set-Content -LiteralPath "$out/manager-expanded.json" -Encoding UTF8
+          }
+          $metadata = @{commit=(git rev-parse HEAD); python=(python --version); node=(node --version);
+            runner=$env:RUNNER_OS; chrome=(Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion; expanded=$env:MOCA_EXPANDED}
+          $metadata | ConvertTo-Json | Set-Content -LiteralPath "$out/environment.json" -Encoding UTF8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-sse-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/moca-sse-probe/*.summary.json
+            ${{ runner.temp }}/moca-sse-probe/editor.json
+            ${{ runner.temp }}/moca-sse-probe/environment.json
+            ${{ runner.temp }}/moca-sse-probe/history.json
+            ${{ runner.temp }}/moca-sse-probe/legacy.json
+            ${{ runner.temp }}/moca-sse-probe/manager.json
+            ${{ runner.temp }}/moca-sse-probe/manager-expanded.json
+          if-no-files-found: error
+          retention-days: 5

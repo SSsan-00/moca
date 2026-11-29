@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE.parent.parent))
 
 from tests.browser.browser_run import run_browser
 from migration_harness.config import load_config
+from migration_harness.junie.usage import USAGE_FIELDS
 from migration_harness.verification import roslyn_syntax
 from migration_harness.web import dashboard, dashboard_settings
 
@@ -75,7 +76,8 @@ class Workload:
                 if self.repeat_mix and step == 11:
                     activity["kind"] = "heartbeat"
                 if self.repeat_mix and step == 23:
-                    state["token_usage"] = {"input_tokens": number, "output_tokens": 1}
+                    state["token_usage"] = [{"phase": "migration", "capsule": state["current_capsule"],
+                                             **dict(zip(USAGE_FIELDS, (number, 1, 0, 0, 1), strict=True))}]
                     base = state
                 if step in {17, 39, 71}:
                     state.update(current_capsule={17: 4, 39: 5, 71: 6}[step], completed_capsules={17: 3, 39: 4, 71: 5}[step])

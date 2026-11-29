@@ -20,6 +20,7 @@ def profile():
     parser.add_argument("--condition", choices=("shared", "independent"), default="shared")
     parser.add_argument("--tab", choices=("progress", "runs", "editor"), default="progress")
     parser.add_argument("--scroll", choices=("tail", "history"), default="tail")
+    parser.add_argument("--compare-scroll", action="store_true", help="Compare tail/history in ABBA order; --trials per mode")
     parser.add_argument("--pace-ms", type=int, choices=(0, 12, 40), default=12,
                         help="Requested pause after each five events per producer; zero = burst")
     parser.add_argument("--detail-copies", type=int, choices=(0, 32, 256), default=32)
@@ -29,6 +30,8 @@ def profile():
     parser.add_argument("--output", type=Path, required=True,
                         help="Local JSON artifact prefix; only timings, fixture IDs and counts are recorded")
     args = parser.parse_args()
+    if args.compare_scroll and (args.tab != "progress" or args.trials % 2):
+        parser.error("--compare-scroll needs the progress tab and an even number of trials per mode")
     output = args.output.resolve()
     if not output.parent.is_dir():
         parser.error("output directory does not exist")
@@ -80,7 +83,8 @@ def profile():
                       argv=["--chrome", str(args.chrome)] if args.chrome else [],
                       driver_args=([json.dumps(params), str(output)] if args.runs == 5
                                    else ["", json.dumps(params), str(output)]),
-                      timeout=90 + (args.trials + 1) * (15 + args.events * args.pace_ms // 5000))
+                      timeout=90 + (args.trials + 1) * (2 if args.compare_scroll else 1)
+                      * (15 + args.events * args.pace_ms // 5000))
     if probe and not status:
         output.with_suffix(".server.json").write_text(json.dumps({"profileId": profile_id, **probe.report()}), encoding="utf-8")
     return status
