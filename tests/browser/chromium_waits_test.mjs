@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import vm from "node:vm";
 import {beginPhase, eventually} from "./chromium_browser.mjs";
-import {startRuleDraft} from "./rule_draft_browser.mjs";
+import {saveRuleDraft, startRuleDraft} from "./rule_draft_browser.mjs";
 
 function ruleFixture({reject = false, hold = false} = {}) {
   const begin = {disabled: hold, matches() { return !this.disabled; }, click() {
@@ -52,6 +52,31 @@ test("a failed draft submission reports the actual unchanged selection and statu
     return true;
   });
   assert.deepEqual(fixture.counts(), [1, 0, 0]);
+});
+
+test("an enabled editor and old receipts cannot confirm a new save", async () => {
+  for (const delivered of [0, 1, 2]) {
+    const edit = {body: {action: "edit"}};
+    const ruleDraftIO = {posts: [edit]};
+    let clicks = 0;
+    const button = {disabled: true, matches() { return !this.disabled; }, click() { clicks++; }};
+    const browser = {
+      field: () => "button",
+      async wait(expression, unused, label) {
+        for (let poll = 0; poll < 4; poll++) {
+          const result = vm.runInNewContext(expression, {button, ruleDraftIO});
+          if (result) return result;
+          button.disabled = false;
+          if (clicks && poll < delivered) ruleDraftIO.posts.push(edit);
+        }
+        throw Error(label);
+      },
+    };
+    const saved = saveRuleDraft(browser, 2);
+    if (delivered === 2) await saved;
+    else await assert.rejects(saved, /draft edit response/);
+    assert.equal(clicks, 1);
+  }
 });
 
 test("a stalled condition is printed before its final failure", async () => {
