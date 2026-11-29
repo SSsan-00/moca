@@ -467,7 +467,10 @@ try {
     const draftId = await value("rules-drafts");
     const publishedPath = await evaluate("fetch('rule-workspace?id=" + draftId +
       "').then(r => r.json()).then(d => d.preview.rules[0].destination)");
-    assert.ok(path.relative(path.dirname(ruleConfigPath), publishedPath).startsWith("runs" + path.sep));
+    const workspaceRoot = await fs.realpath(path.join(path.dirname(ruleConfigPath), "runs", ".rule-workspace"));
+    const publishedParts = path.relative(workspaceRoot, await fs.realpath(publishedPath)).split(path.sep);
+    assert.match(publishedParts[0], /^[0-9a-f]{24}$/);
+    assert.deepEqual(publishedParts.slice(1), [draftId, "published", "generated", "Agent.md"]);
     await click("rules-apply");
     await wait("!" + registered + ".hidden && " + name + " === 'Agent.md' && " +
       field("rules-registered-text") + ".textContent.includes('適用後の本文')");
