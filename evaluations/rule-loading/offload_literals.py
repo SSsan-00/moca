@@ -88,8 +88,16 @@ def literal_rows(capsule, manifest, index):
     return None
 
 
-def stage_trial(control, counts, original):
+def stage_trial(control, counts, original, *, expected_agent=None, pinned_hashes=None):
     def stage(unit, capsule, manifest, agent, targets, index, *args, **kwargs):
+        if expected_agent is not None and agent.resolve() != expected_agent:
+            raise ValueError('evaluation work area must be the exact synthetic Run workspace')
+        if pinned_hashes is not None:
+            source, = assigned_php_sources(manifest).values()
+            digest = sha256(read_pinned_php(capsule, source)).hexdigest()
+            if digest != sha256(fixture_php()).hexdigest():
+                raise ValueError('evaluation fixed PHP does not match the synthetic fixture')
+            pinned_hashes.append(digest)
         prompt, complete, token, boundary, sources = original(
             unit, capsule, manifest, agent, targets, index, *args, **kwargs,
         )
@@ -182,7 +190,17 @@ def self_test():
         agent = root / 'agent'
         (agent / ARTIFACT.parent).mkdir(parents=True)
         control = ExecutionControl(on_activity=lambda _: None)
-        stage = stage_trial(control, [], lambda *_args, **_kwargs: ('original', None, '', None, {}))
+        def original(*_args, **_kwargs):
+            return 'original', None, '', None, {}
+
+        stage = stage_trial(control, [], original, expected_agent=agent.resolve())
+        try:
+            stage(None, root, manifest, root / 'other', (), 1)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('trusted a path outside the exact evaluation workspace')
+        assert not control.trusted_junie_workspaces
         staged = stage(None, root, manifest, agent, (), 1)
         assert sha256((agent / ARTIFACT).read_bytes()).hexdigest() == staged[-1][ARTIFACT]
         for start in (9, 11):
@@ -190,6 +208,16 @@ def self_test():
             assert literal_rows(root, manifest, 2) is None
         assert stage(None, root, manifest, agent, (), 2) == ('original', None, '', None, {})
         assert not (agent / ARTIFACT).exists()
+        # A supported prefix followed by interpolation discards, rather than extends or exposes, that prefix.
+        tail['sources'] = [{**row, 'start_line': 10}]
+        source.write_bytes(data.replace(b"'row|exception: KEEP'", b'"$external"'))
+        pin = manifest['php_sources'][0]
+        original_sha = pin['sha256']
+        pin['sha256'] = sha256(source.read_bytes()).hexdigest()
+        assert ARTIFACT in stage(None, root, manifest, agent, (), 1)[-1]
+        assert stage(None, root, manifest, agent, (), 2) == ('original', None, '', None, {})
+        assert not (agent / ARTIFACT).exists()
+        pin['sha256'] = original_sha
         manifest['parts'].pop()
         part['sources'] = [row]
         source.write_bytes(data.replace(b'KEEP', b'LOSE'))
@@ -276,6 +304,23 @@ def check_prepared_fixture():
     print('two real prepared capsules, 47/73 exact assigned values', flush=True)
 
 
+def check_build_controls():
+    with TemporaryDirectory(prefix='moca368-build-controls-') as temp:
+        root = Path(temp)
+        fixture(root)
+        app = root / 'app'
+        sdk = subprocess.check_output(['dotnet', '--version'], cwd=app, text=True, timeout=30).strip()
+        if not sdk.startswith('9.'):
+            raise RuntimeError(f'dotnet SDK 9 required, got {sdk}')
+        for label, rows in [('exact', EXPECTED), ('drop-last', EXPECTED[:-1])]:
+            destination = app / 'Table.cs'
+            destination.write_text(TARGET.replace('/* DATA */', ',\n'.join(map(json.dumps, rows))), encoding='utf-8')
+            subprocess.run(['dotnet', 'build', '--nologo', 'Table.csproj'], cwd=app, check=True, timeout=120)
+            assert (check_target(destination) is None) == (label == 'exact')
+            print(f'.NET SDK {sdk}: {label} builds, independent judge {"accepts" if label == "exact" else "rejects"}',
+                  flush=True)
+
+
 def terminal_diagnostic(output):
     match = re.search(r'^(?:json\.decoder\.)?(SyntaxError|UnicodeEncodeError|JSONDecodeError|FileNotFoundError|NameError):',
                       output, re.M)
@@ -345,6 +390,9 @@ def trial(variant, timeout_seconds):
 
         control = ExecutionControl(on_activity=lambda _: None, on_junie_request=record_request)
         counts = [] if variant == 'candidate' else None
+        pinned_hashes = []
+        stage = stage_trial(control, counts, stage, expected_agent=(record_path.parent / 'agent-workspace').resolve(),
+                            pinned_hashes=pinned_hashes)
 
         def command(*args, **kwargs):
             argv = original_command(*args, **kwargs)
@@ -357,7 +405,7 @@ def trial(variant, timeout_seconds):
         timer.start()
         try:
             with (control_scope(control), patch.object(junie_cli, 'build_command', side_effect=command),
-                  patch.object(workflow, 'stage_migration_capsule', side_effect=stage_trial(control, counts, stage))):
+                  patch.object(workflow, 'stage_migration_capsule', side_effect=stage)):
                 outcome = workflow.run_with_junie(config, 'table', run_id=run_id)['status']
         except (Exception, KeyboardInterrupt) as exc:
             outcome = type(exc).__name__
@@ -367,8 +415,11 @@ def trial(variant, timeout_seconds):
         print(json.dumps({'case': variant, 'runId': run_id, 'outcome': outcome, 'seconds': round(monotonic() - started, 2),
                           'timeoutSeconds': timeout_seconds, 'timedOut': control.cancelled.is_set(),
                           'unansweredDashboardRequests': requests, 'artifactRowCounts': counts,
+                          'stagedSourceSha256': pinned_hashes,
                           'completed': record.get('completed_capsules'), 'capsules': record.get('context_capsules'),
                           'build': record.get('build_exit_code'), 'checker': record.get('checker_exit_code'),
+                          'acpPermissionCounts': record.get('junie_permission_counts'),
+                          'acpReferenceDeliveredBytes': (record.get('junie_reference_delivery') or {}).get('utf8_bytes'),
                           'repairCount': len(record.get('repair_history', [])), 'usage': record.get('token_usage'),
                           'observedTools': saved_tools(run_id, since)}, ensure_ascii=True), flush=True)
 
@@ -376,6 +427,7 @@ def trial(variant, timeout_seconds):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--judge', type=Path)
+    parser.add_argument('--build-controls', action='store_true', help='compile the synthetic positive and negative only')
     parser.add_argument('--run', nargs='+', choices=('baseline', 'candidate'))
     parser.add_argument('--timeout-seconds', type=int, default=180, metavar='1..1200',
                         help='same wall-clock budget for every run (default: 180)')
@@ -389,10 +441,13 @@ if __name__ == '__main__':
     else:
         self_test()
         check_prepared_fixture()
-        if args.run:
+        if args.build_controls or args.run:
             if sys.platform != 'win32':
                 parser.error('Run the comparison only on an authorized Windows evaluation environment')
             for env in ('DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE', 'MSBUILDDISABLENODEREUSE'):
                 os.environ[env] = '1'
+        if args.build_controls:
+            check_build_controls()
+        if args.run:
             for mode in args.run:
                 trial(mode, args.timeout_seconds)

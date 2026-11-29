@@ -317,6 +317,33 @@ class JunieConversationTests(SavedRunFixture):
                                 "base": editor["content"], "content": text, "save_id": uuid.uuid4().hex,
                                 "edit_id": editor["edit"]["id"] if editor["edit"] else None})
 
+    def test_retry_of_a_saved_operator_answer_after_restart_enqueues_only_one_prompt(self):
+        question = "Which synthetic display mode should be retained?"
+        answer = "Keep the existing synthetic display mode."
+        original = self.target.read_bytes()
+        record = self.record()
+        record.update(status="checker_needs_review", operator_question=question,
+                      completed_capsules=1, context_capsules=1)
+        self.save_record(record)
+        (self.run_path / "agent-workspace").mkdir()
+        self.restart_server()
+        self.assertEqual(self.request("editor")[1]["operator_question"], question)
+        identifier, _ = self.send(answer)
+        self.wait_for(identifier, "steering")
+
+        self.restart_server()
+        self.assertEqual(self.request("editor")[1]["operator_question"], question)
+        self.assertEqual(self.send(answer, identifier)[1]["status"], "steering")
+        with self.assertRaises(HTTPError) as conflict:
+            self.send("Use another mode.", identifier)
+        self.assertEqual(conflict.exception.code, 409)
+        with editor_queue(self.run_path) as queue:
+            self.assertEqual([(row["id"], row["text"], row["status"]) for row in queue["prompts"]],
+                             [(identifier, answer, "queued")])
+            self.assertEqual([row["id"] for row in queue["conversation"]], [identifier])
+        self.assertEqual(self.record()["status"], "checker_needs_review")
+        self.assertEqual(self.target.read_bytes(), original)
+
     def test_receipt_precedes_interpretation_and_query_does_not_stop_a_build(self):
         running, release = Event(), Event()
         interpreter = self.manager.conversations.advance
