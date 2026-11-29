@@ -22,17 +22,13 @@ def stage_operator_prompts(agent_root: Path, token: str, instruction: str) -> st
 
 def operator_edit_context(
     run_path: Path, agent_root: Path, token: str, inputs: list[Path], question: str | None,
+    *, allow_question: bool = False,
 ) -> tuple[str, Path | None]:
 
     with editor_queue_store.editor_queue(run_path) as queue:
         edits = queue.get("operator_edits", {})
-    if not edits:
+    if not edits and not allow_question:
         return "", None
-    relative = Path(".migration-materials/operator-edits.json")
-    context = safe_target(agent_root, relative)
-    context.parent.mkdir(parents=True, exist_ok=True)
-    context.write_text(json.dumps(edits, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
-    inputs.append(relative)
     report = Path(".migration-scratch") / f"operator-review-{token}.json"
     safe_target(agent_root, report).parent.mkdir(parents=True, exist_ok=True)
     previous_question = (
@@ -41,6 +37,19 @@ def operator_edit_context(
         + ". Apply an operator answer only if it clearly resolves that question."
         if question else ""
     )
+    question_protocol = (
+        'Write JSON {"question": "specific question in Japanese naming the file and behavior"} to '
+        f"`{report.as_posix()}`, leave the completion token absent, and end your task. "
+        "A question only in your final prose will not reach the operator. "
+    )
+    if not edits:
+        return ("If a rule applicability conflict requires an operator decision, do not change the targets. "
+                + question_protocol + previous_question + " "), report
+    relative = Path(".migration-materials/operator-edits.json")
+    context = safe_target(agent_root, relative)
+    context.parent.mkdir(parents=True, exist_ok=True)
+    context.write_text(json.dumps(edits, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
+    inputs.append(relative)
     return (
         "Human-edit handoff and completion rules for this task. "
         f"Read `{relative.as_posix()}`, which lists human-saved patches by target path in chronological order. "
@@ -53,9 +62,7 @@ def operator_edit_context(
         "that was not supplied by the operator, ask even if preserving the current code is correct for now. "
         "For example, an intentional pending value with two valid policies and no approved choice requires "
         "a question when the checker reports it. Do not treat leaving that value in place as a completed repair. "
-        'Keep the human edit untouched and write JSON {"question": "specific question in Japanese naming the file and behavior"} '
-        f"to `{report.as_posix()}`, leave the completion token absent, and end your task. "
-        "A question only in your final prose will not reach the operator. The harness will pause and "
+        "Keep the human edit untouched. " + question_protocol + "The harness will pause and "
         "discard proposed changes from this attempt. When neither case applies, leave this report absent."
         + previous_question + " ",
         report,

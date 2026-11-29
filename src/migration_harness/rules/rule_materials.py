@@ -167,7 +167,7 @@ def _inline_rule(entry: dict, body: str) -> str:
 
 def render_guidelines(
     directory: Path, manifest: dict, *, targets: tuple[Path, ...] = (), selected: frozenset[str] | None = None,
-    supplied_rules: list[dict] | None = None, excluded: frozenset[str] = frozenset(),
+    supplied_rules: list[dict] | None = None, excluded: frozenset[str] = frozenset(), staged_rules: set[str] | None = None,
 ) -> str:
     required, matched, details = [], [], []
     mentions = _target_mentions(targets)
@@ -185,28 +185,35 @@ def render_guidelines(
         if usage == "required":
             body = content.decode("utf-8")
             destination = required
+            selection = "required"
         elif usage == "reference" and isinstance(entry.get("description"), str) and entry["description"].strip():
             body = content.decode("utf-8")
-            if name not in excluded and (
-                (selected is not None and name in selected)
-                or (mentions and (mentions.search(entry["description"]) or mentions.search(body)))
-            ):
-                destination = matched
+            if name in excluded:
+                continue
+            if selected is not None and name in selected:
+                selection = "selected"
+            elif mentions and (mentions.search(entry["description"]) or mentions.search(body)):
+                selection = "target_match"
             else:
-                if selected is None and name not in excluded:
+                if selected is None:
                     details.append(json.dumps({
                         "source": entry["path"], "when_to_read": entry["description"],
                         "file": f".migration-materials/{name}",
                     }, ensure_ascii=False))
+                    if staged_rules is not None:
+                        staged_rules.add(name)
                 continue
+            destination = matched
         else:
             raise ValueError(f"invalid saved rule usage or description: {name}")
         inline = _inline_rule(entry, body)
         destination.append(inline)
+        if staged_rules is not None:
+            staged_rules.add(name)
         if supplied_rules is not None:
             supplied_rules.append({"file": name, "path": entry.get("path", name), "usage": usage,
                                    "bytes": len(inline.encode("utf-8")) if inline is not body else len(content),
-                                   "characters": len(inline)})
+                                   "characters": len(inline), "selection": selection})
     if not required and not matched and not details:
         return ""
     return (

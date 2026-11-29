@@ -87,6 +87,7 @@ class TaskGuidelinesTests(unittest.TestCase):
                     migration_capsules._run_editor_followup(
                         agent, root, (Path("Page.cs"),), record,
                         root / "run.json", {"junie_max_steps": None}, instruction,
+                        capsule=root / "capsule", manifest={"rule_files": [], "materials": {}},
                     )
                 args = launch.call_args.args
                 guidelines, inputs, command = args[4], args[6], args[7]

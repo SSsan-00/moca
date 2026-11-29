@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.support.fixtures import HarnessCase, prepare_fixture
+from tests.support.fixtures import HarnessCase, prepare_fixture, stub_syntax_diagnostics
 from migration_harness.junie import junie_cli
 from migration_harness.rules import rule_materials
 from migration_harness.context import source_context
@@ -456,6 +456,170 @@ class RuleMaterialsTests(HarnessCase):
         self.assertNotIn(unrelated, guidelines)
         self.assertIn('"source": "other.md"', index)
         self.assertNotIn('"source": "order.md"', index)
+
+    def test_target_matches_keep_the_fixed_originals_even_after_detail_review(self):
+        (self.project / "source.php").write_bytes(b"<?php echo 1;\r\n")
+        rules = (
+            ("required.md", "required", "", "Mandatory rule.\r\n" * 10),
+            ("body.md", "reference", "Formatting", "Use OrderPage.Values().\r\n" + "Keep this case.\r\n" * 9 + "末尾の例外 😀"),
+            ("description.md", "reference", r"Pages\Orders\Index.cshtml の表示", "Use Razor encoding.\r\n" * 10),
+            ("chosen.md", "reference", "Output rule", "Deliberately selected.\r\n" * 10),
+            ("unrelated.md", "reference", "Another page", "OtherOrderPage.Values() is separate.\r\n" * 10),
+        )
+        config = self.config()
+        for name, usage, description, body in rules:
+            (self.project / name).write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
+            config["units"][0]["inputs"].append({
+                "path": name, "role": "migration_rules", "encoding": "utf-8-sig", "usage": usage,
+                "description": description, "start_line": 1, "end_line": None, "shared": True,
+            })
+        self.commit_project()
+        run = prepare_fixture(config, "sample")
+        capsule, manifest = capsule_files.load_capsule_manifest(Path(run["run_path"]))
+        rule_files = {entry["path"]: entry for entry in manifest["rule_files"]}
+        names = [rule_files[name]["file"] for name, *_ in rules]
+        required, body_match, description_match, chosen, unrelated = names
+        agent = self.root / "agent"
+        agent.mkdir()
+        targets = (Path("Pages/Orders/OrderPage.cs"), Path("Pages/Orders/Index.cshtml"))
+        for selected, excluded, kept, inlined in (
+            (frozenset(), frozenset(), names[:3], names[:3]),
+            (None, frozenset(), names, names[:3]),
+            (frozenset({chosen}), frozenset(), names[:4], names[:4]),
+            (frozenset({chosen, body_match}), frozenset({body_match}), [required, description_match, chosen],
+             [required, description_match, chosen]),
+            (None, frozenset({description_match}), [required, body_match, chosen, unrelated], [required, body_match]),
+        ):
+            with self.subTest(selected=selected, excluded=excluded):
+                supplied = []
+                migration_materials.stage_migration_materials(
+                    capsule, manifest, agent, targets=targets, selected=selected, excluded=excluded,
+                    supplied_rules=supplied,
+                )
+                staged = agent / ".migration-materials"
+                text = (staged / "guidelines.md").read_bytes().decode("utf-8")
+                for item, (_, _, _, body) in zip(names, rules):
+                    path = staged / item
+                    original = capsule / "materials" / item
+                    self.assertEqual(path.is_file(), item in kept, item)
+                    if item in kept:
+                        self.assertEqual(path.read_bytes(), original.read_bytes())
+                        self.assertIn(b"\r\n", path.read_bytes())
+                    if item in inlined:
+                        self.assertIn(body, text)
+                        self.assertIn(f"(.migration-materials/{item})", text)
+                    else:
+                        self.assertNotIn(body, text)
+                    if item not in kept:
+                        self.assertNotIn(item, text)
+                self.assertEqual([row["file"] for row in supplied], inlined)
+                expected_origin = {required: "required", body_match: "target_match",
+                                   description_match: "target_match", chosen: "selected"}
+                self.assertEqual({row["file"]: row["selection"] for row in supplied},
+                                 {item: expected_origin[item] for item in inlined})
+                self.assertEqual((staged / "rules.json").is_file(), selected is None)
+
+        unrelated_path = capsule / "materials" / unrelated
+        original_unrelated = unrelated_path.read_bytes()
+        unrelated_path.write_bytes(b"changed despite being omitted")
+        before = (staged / "guidelines.md").read_bytes()
+        with self.assertRaisesRegex(ValueError, "saved migration material changed"):
+            migration_materials.stage_migration_materials(capsule, manifest, agent, targets=targets, selected=frozenset())
+        self.assertEqual((staged / "guidelines.md").read_bytes(), before)
+        unrelated_path.write_bytes(original_unrelated)
+
+        def mismatched_copy(_source, destination):
+            destination.write_bytes(b"corrupt copy")
+
+        self.assertFalse((staged / description_match).is_file())
+        with patch.object(migration_materials.shutil, "copyfile", side_effect=mismatched_copy):
+            with self.assertRaisesRegex(ValueError, f"saved migration material changed or is missing: {description_match}"):
+                migration_materials.stage_migration_materials(capsule, manifest, agent, targets=targets, selected=frozenset())
+        self.assertFalse((staged / description_match).exists())
+        self.assertEqual((staged / "guidelines.md").read_bytes(), before)
+
+    def test_target_matched_rule_reaches_run_resume_and_automatic_repair(self):
+        (self.project / "source.php").write_text("<?php echo 1;", encoding="utf-8")
+        (self.project / "Page.cs").write_text("class Page {}", encoding="utf-8")
+        marker = "Keep the final Page.cs exception."
+        late_rule = "On checker P01 follow the fixed output format; retain the trailing exception."
+        (self.project / "rules.md").write_text("Formatting instructions.\n" * 10 + marker, encoding="utf-8")
+        (self.project / "late.md").write_text(late_rule, encoding="utf-8")
+        self.commit_project()
+        config = self.config()
+        config.update(checker_command=["fixture-checker"], max_repair_attempts=1)
+        for path, description in (("rules.md", "Formatting"), ("late.md", "Fix P01 diagnostic")):
+            config["units"][0]["inputs"].append({
+                "path": path, "role": "migration_rules", "encoding": "utf-8", "usage": "reference",
+                "description": description, "start_line": 1, "end_line": None, "shared": True,
+            })
+        name, late_name = "rule-0001.txt", "rule-0002.txt"
+        received = []
+        run_process = execution.run_process
+
+        def process(command, **kwargs):
+            if command[0] == "git":
+                return run_process(command, **kwargs)
+            if command[0] == "dotnet":
+                return subprocess.CompletedProcess(command, 0)
+            self.assertEqual(command[0], "fixture-checker")
+            if "Repaired" not in (Path(kwargs["cwd"]) / "Page.cs").read_text(encoding="utf-8-sig"):
+                kwargs["stdout"].write(b"P01 Page.cs:1 error: fix output\n")
+                return subprocess.CompletedProcess(command, 1)
+            return subprocess.CompletedProcess(command, 0)
+
+        def junie(command, completion, token, targets, **kwargs):
+            if accept := kwargs.get("accept_result"):
+                received.append("review")
+                accept(json.dumps({"review_token": token, "decisions": {rule: {
+                    "applies": False, "reason": "A start-of-run assessment did not identify a condition.",
+                } for rule in (name, late_name)}}))
+                return 0
+            agent = completion.parent
+            folder = agent / ".migration-materials"
+            saved = agent.parent / "capsule" / "materials" / name
+            self.assertEqual((folder / name).read_bytes(), saved.read_bytes())
+            text = Path(command[command.index("--ide-guidelines") + 1]).read_text(encoding="utf-8")
+            self.assertIn(marker, text)
+            self.assertIn(f"(.migration-materials/{name})", text)
+            self.assertNotIn(late_rule, text)
+            recheck = folder / "detail-recheck"
+            self.assertFalse((folder / late_name).exists())
+            record = json.loads((agent.parent / "run.json").read_bytes())
+            self.assertEqual([(rule["file"], rule["selection"]) for rule in record["supplied_rules"]],
+                             [(name, "target_match")])
+            target, = targets
+            if received == ["review"]:
+                self.assertFalse(recheck.exists())
+                received.append("run")
+                target.write_text("class Partial {}", encoding="utf-8")
+                junie_cli.session_closed_observer.get()()
+                raise KeyboardInterrupt
+            if received == ["review", "run"]:
+                self.assertFalse(recheck.exists())
+                received.append("resume")
+                self.assertEqual(target.read_text(encoding="utf-8"), "class Partial {}")
+                target.write_text("class Page {}", encoding="utf-8")
+            else:
+                received.append("repair")
+                self.assertIn("fix output", text)
+                entry, = json.loads((recheck / "index.json").read_bytes())
+                self.assertEqual(entry["id"], late_name)
+                self.assertEqual((agent / entry["file"]).read_bytes(), saved.with_name(late_name).read_bytes())
+                self.assertIn(late_rule, (recheck / late_name).read_text(encoding="utf-8"))
+                target.write_text("class Repaired {}", encoding="utf-8")
+            completion.write_text(token, encoding="ascii")
+            return 0
+
+        with (stub_syntax_diagnostics(), patch.object(execution, "run_process", side_effect=process),
+              patch.object(junie_cli, "require_interactive_cli"), patch.object(junie_cli, "run_interactive", side_effect=junie)):
+            with self.assertRaises(workflow.RunInterrupted) as interrupted:
+                workflow.run_with_junie(config, "sample")
+            run_id = interrupted.exception.run_id
+            resumed = workflow.resume_with_junie(config, run_id)
+        self.assertEqual(resumed["status"], "checker_succeeded")
+        self.assertEqual(received, ["review", "run", "resume", "repair"])
+        self.assertFalse((Path(config["run_root"]) / run_id / "agent-workspace/.migration-materials/detail-recheck").exists())
 
     def test_review_covers_every_detail_and_supplies_selected_body_on_resume(self):
         capsule = self.root / "capsule"

@@ -74,37 +74,47 @@ class ReferenceRefreshTests(unittest.TestCase):
         self.put(self.target, self.base_text.replace("old reference behavior", "new reference behavior"), root=proposal)
         return proposal
 
-    def test_reference_refresh_does_not_supply_manually_excluded_target_rule(self):
+    def test_reference_refresh_keeps_target_matched_original_unless_manually_excluded(self):
         materials = self.capsule / "materials"
         materials.mkdir()
         name = "rule-0001.txt"
-        marker = "Exclude this Page.cs rule from the reference refresh."
+        marker = "Page.cs reference refresh rule with a tail exception."
         (materials / name).write_text(marker, encoding="utf-8")
         entry = {"file": name, "path": "Rules/Target.md", "usage": "reference",
                  "description": "For Page.cs", "sha256": target_hash(materials / name)}
         (materials / "rules.json").write_text(json.dumps([entry]), encoding="utf-8")
         manifest = {"rule_files": [entry], "materials": {
             item: target_hash(materials / item) for item in (name, "rules.json")}}
-        self.record["detail_overrides"] = {name: {"applies": False}}
         self.put(self.ref, "updated reference")
         pending = {"previous": "target-context", "changes": {self.ref.as_posix(): "changed"}}
-        (self.run / "run.json").write_text(json.dumps(self.record), encoding="utf-8")
 
-        def finish(_config, _record_path, _record, _stage, guidelines, proposal, _inputs,
+        def finish(_config, _record_path, record, _stage, guidelines, proposal, _inputs,
                    _command, completion, token, _targets, **_kwargs):
-            self.assertFalse((proposal / ".migration-materials" / name).exists())
-            if guidelines is not None:
-                self.assertNotIn(marker, guidelines.read_text(encoding="utf-8"))
+            original = proposal / ".migration-materials" / name
+            body = guidelines.read_text(encoding="utf-8") if guidelines else ""
+            if excluded:
+                self.assertFalse(original.exists())
+                self.assertNotIn(marker, body)
+                self.assertEqual(record["supplied_rules"], [])
+            else:
+                self.assertEqual(original.read_bytes(), (materials / name).read_bytes())
+                self.assertIn(marker, body)
+                self.assertEqual([(rule["file"], rule["selection"]) for rule in record["supplied_rules"]],
+                                 [(name, "target_match")])
             completion.write_text(token, encoding="utf-8")
 
-        with (patch.object(detail_selection, "review_detail_applicability", return_value=frozenset()),
-              patch.object(migration_materials, "stage_source_excerpts", return_value=[]),
-              patch.object(junie_cli, "build_command", return_value=[]),
-              patch.object(migration_session, "run_budgeted_junie", side_effect=finish) as launch):
-            reference_refresh._propose_reference_refresh(
-                {"junie_max_steps": 10}, self.run, self.capsule, manifest, self.worktree, self.targets,
-                self.record, pending, {self.target.as_posix(): self.agent / self.target})
-        launch.assert_called_once()
+        for excluded in (False, True):
+            with (self.subTest(excluded=excluded),
+                  patch.object(detail_selection, "review_detail_applicability", return_value=frozenset()),
+                  patch.object(migration_materials, "stage_source_excerpts", return_value=[]),
+                  patch.object(junie_cli, "build_command", return_value=[]),
+                  patch.object(migration_session, "run_budgeted_junie", side_effect=finish) as launch):
+                self.record["detail_overrides"] = {name: {"applies": False}} if excluded else {}
+                (self.run / "run.json").write_text(json.dumps(self.record), encoding="utf-8")
+                reference_refresh._propose_reference_refresh(
+                    {"junie_max_steps": 10}, self.run, self.capsule, manifest, self.worktree, self.targets,
+                    self.record, pending, {self.target.as_posix(): self.agent / self.target})
+                launch.assert_called_once()
 
     def test_unmodified_reference_skips_junie_even_if_timestamp_changed(self):
         (self.worktree / self.ref).touch()

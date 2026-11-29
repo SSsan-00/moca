@@ -11,6 +11,7 @@ from ..context import capsules as capsule_files
 from ..errors import CheckerRepairBlocked
 from ..execution import check_cancelled, junie_dashboard_control, report_activity
 from ..files import safe_target
+from ..rules.detail_recheck import staged_detail_recheck
 from ..runs import run_records
 from ..runs.run_records import run_model_options
 from .acp_permissions import PinnedReferenceReads
@@ -152,7 +153,7 @@ def _record_junie_input(config, record_path, record, phase, prompt, guidelines, 
 
 
 def run_budgeted_junie(config, record_path, record, phase, guidelines, root, inputs, *args,
-                        embedded_input=(), **kwargs):
+                        embedded_input=(), detail_recheck=None, **kwargs):
     """実行するたびに、確定した指示の容量を照合する。"""
     def observe(prompt):
         _record_junie_input(config, record_path, record, phase, prompt, guidelines, root, inputs, embedded_input)
@@ -194,7 +195,10 @@ def run_budgeted_junie(config, record_path, record, phase, guidelines, root, inp
     token = junie_cli.launch_input_observer.set(observe)
     steering_token = junie_cli.steering_input_observer.set(observe_steering)
     try:
-        return junie_cli.run_interactive(*args, **kwargs)
+        with staged_detail_recheck(root, detail_recheck) as recheck_pins:
+            if reads is not None:
+                reads.pins.update(recheck_pins)
+            return junie_cli.run_interactive(*args, **kwargs)
     finally:
         junie_cli.steering_input_observer.reset(steering_token)
         junie_cli.launch_input_observer.reset(token)

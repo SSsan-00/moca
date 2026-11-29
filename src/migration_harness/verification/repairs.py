@@ -20,6 +20,7 @@ from ..execution import check_cancelled, report_activity
 from ..files import has_completion_record, safe_target
 from ..junie import junie_cli, migration_session
 from ..junie.migration_session import task_guidelines, unlisted_workspace_files
+from ..rules.detail_recheck import clear_detail_recheck, detail_recheck_plan, detail_recheck_prompt
 from ..rules.rule_materials import effective_details
 from ..runs import (
     editor_queue as editor_queue_store, run_records, target_snapshots, worktree_targets as target_files,
@@ -170,6 +171,7 @@ def _repair_target(
     if agent_root.is_symlink() or not agent_root.is_dir() or not agent_root.resolve().is_relative_to(run_path):
         raise ValueError("saved Junie workspace is missing or unsafe")
     capsule, manifest = capsule_files.load_capsule_manifest(run_path)
+    clear_detail_recheck(agent_root)
     selected = (effective_details(manifest, record) if "detail_applicability" in record else None)
     supplied_rules = []
     material_instructions = stage_migration_materials(
@@ -204,6 +206,7 @@ def _repair_target(
         attempt.get("operator_instruction"),
     )))
     operator_instructions = ""
+    recheck = detail_recheck_plan(capsule, manifest, record) if findings.strip() or instruction.strip() else None
     if instruction:
         instruction_path = agent_root / f"checker-findings-{token}-instruction.txt"
         with instruction_path.open("x", encoding="utf-8", newline="") as stream:
@@ -249,7 +252,8 @@ def _repair_target(
         f"`{completion_path.name}` as your final file action. Leave the record absent if blocked or incomplete."
     )
     max_steps = record["junie_max_steps"]
-    context, report = operator_edit_context(run_path, agent_root, token, inputs, record.get("operator_question"))
+    context, report = operator_edit_context(run_path, agent_root, token, inputs, record.get("operator_question"),
+                                            allow_question=recheck is not None)
     guidelines, supplied = task_guidelines(agent_root, inputs)
     memo, memo_request = junie_memo_request(agent_root, token)
     plan, plan_hint = navigation_plan(
@@ -266,7 +270,7 @@ def _repair_target(
         )
     record["last_context_plan"] = plan
     handoff = context_handoff.handoff_prompt(run_path, agent_root, targets, record, draft=stopped_draft if resume_draft else None)
-    prompt = context + plan_hint + handoff + memo_request + prompt
+    prompt = context + plan_hint + handoff + memo_request + detail_recheck_prompt(recheck) + prompt
     command = junie_cli.build_command(agent_root, prompt + supplied, max_steps, guidelines=guidelines,
                                       **run_model_options(run_path, record, config))
     allowed = {*repair_targets, completion_path.relative_to(agent_root), Path(memo.name)}
@@ -280,6 +284,7 @@ def _repair_target(
             command, completion_path, token, agent_targets,
             report_usage=run_records.junie_usage_recorder(run_path, phase),
             prompts=LivePrompts(run_path, interrupt_for_edits=True),
+            detail_recheck=recheck,
         )
     except (KeyboardInterrupt, junie_cli.JunieConnectionError, junie_cli.JunieLaunchError, junie_cli.JunieSessionError, junie_cli.JunieStopError) as exc:
         if junie_cli.unconfirmed_junie_stop(exc) is not None:

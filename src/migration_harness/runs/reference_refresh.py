@@ -113,10 +113,13 @@ def _propose_reference_refresh(config, run_path, capsule, manifest, worktree, ta
         run_path, capsule, manifest, targets, record, record["junie_max_steps"],
         config=config, pinned_context=proposal,
     )
+    supplied_rules = []
     material = stage_migration_materials(
         capsule, manifest, proposal, targets=targets, selected=selected,
+        supplied_rules=supplied_rules,
         excluded=frozenset(name for name, value in record.get("detail_overrides", {}).items() if not value["applies"]),
     )
+    record["supplied_rules"] = supplied_rules
     excerpts = migration_materials.stage_source_excerpts(capsule, manifest, proposal, through_capsule=record["completed_capsules"])
     for target in targets:
         output = safe_target(proposal, target)

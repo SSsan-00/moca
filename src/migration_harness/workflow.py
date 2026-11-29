@@ -14,6 +14,7 @@ from .context.migration_materials import stage_migration_capsule
 from .context.source_context import require_pinned_target_context
 from .errors import RunInterrupted, RunScriptError, format_error
 from .junie import junie_cli
+from .rules.detail_recheck import clear_detail_recheck
 from .runs import editor_queue as editor_queue_store, reference_refresh, resume_plan, run_records
 from .runs.editor_queue import editor_save_pending
 from .runs.migration_capsules import (
@@ -74,7 +75,7 @@ def _run_prepared_with_junie(
         exit_code, completed = execute_migration_capsule(
             config, run_path, record, worktree_root, agent_root, relative_targets, agent_targets,
             index, result["capsule_count"], through_capsule, prompt, completion_path, completion_token,
-            boundary_digest, exit_code, manifest=manifest, verified_sources=verified_sources,
+            boundary_digest, exit_code, capsule=capsule, manifest=manifest, verified_sources=verified_sources,
             resuming=resuming and index == start_index,
         )
         if not completed:
@@ -82,7 +83,7 @@ def _run_prepared_with_junie(
 
     if through_capsule is None:
         finish_migration_followups(config, run_path, record, worktree_root, agent_root,
-                                    relative_targets, result["capsule_count"])
+                                    relative_targets, result["capsule_count"], capsule=capsule, manifest=manifest)
 
     if exit_code is None and record["completed_capsules"] != result["capsule_count"] and record["status"] != "editor_checkpoint":
         raise RuntimeError("context preparation produced no capsules")
@@ -155,6 +156,7 @@ def _resume_with_junie(
                          "残存プロセスを終了し、保存版と作業領域を比較して必要な編集を新しい Run に引き継いでください。")
     resume_plan.require_confirmed_repair_history(record)
     require_selected_repair_lineage(record.get("repair_pending", {}))
+    clear_detail_recheck(run_path / "agent-workspace")
     run_records.require_prepared_run_settings(record)
     if ("target_hashes" in record or "target_sha256" in record or "agent_workspace_path" in record
             or record["completed_capsules"] or record.get("target_apply_pending")):

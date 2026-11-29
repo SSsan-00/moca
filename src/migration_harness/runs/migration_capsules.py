@@ -18,6 +18,7 @@ from ..files import has_completion_record, safe_target
 from ..junie import junie_cli, migration_session
 from ..junie.migration_session import task_guidelines, unlisted_workspace_files
 from ..rules import detail_selection
+from ..rules.detail_recheck import clear_detail_recheck, detail_recheck_plan, detail_recheck_prompt
 from ..verification.script_handoff import script_handoff_context
 from .editor_queue import LivePrompts, dispatch_prompts
 from .migration_draft import archive_stopped_migration, save_stopped_migration
@@ -91,7 +92,7 @@ def _run_migration_junie(
 
 def _run_editor_followup(
     agent_root: Path, worktree: Path, targets: tuple[Path, ...], record: dict[str, Any],
-    record_path: Path, config: dict[str, Any], instruction: str,
+    record_path: Path, config: dict[str, Any], instruction: str, *, capsule, manifest,
 ) -> bool:
     """保留中の指示を、ビルド前に同じ移行先へ適用する。"""
     token = uuid.uuid4().hex
@@ -99,7 +100,9 @@ def _run_editor_followup(
     memo, memo_request = junie_memo_request(agent_root, token)
     instructions = stage_operator_prompts(agent_root, token, instruction)
     inputs = [Path(instructions)]
-    context, report = operator_edit_context(record_path.parent, agent_root, token, inputs, record.get("operator_question"))
+    recheck = detail_recheck_plan(capsule, manifest, record)
+    context, report = operator_edit_context(record_path.parent, agent_root, token, inputs, record.get("operator_question"),
+                                            allow_question=recheck is not None)
     guidelines, supplied = task_guidelines(agent_root, inputs)
     names = ", ".join(target.as_posix() for target in targets)
     operator_input = (
@@ -118,7 +121,7 @@ def _run_editor_followup(
     )
     handoff = context_handoff.handoff_prompt(record_path.parent, agent_root, targets, record,
                              draft=record.get("stopped_migration_draft"))
-    prompt = context + handoff + memo_request + prompt
+    prompt = context + handoff + memo_request + detail_recheck_prompt(recheck) + prompt
     command = junie_cli.build_command(agent_root, prompt + supplied, record["junie_max_steps"],
                                       guidelines=guidelines, **run_model_options(record_path.parent, record, config))
     allowed = {*targets, completion.relative_to(agent_root), Path(memo.name)}
@@ -131,6 +134,7 @@ def _run_editor_followup(
             worktree=worktree, targets=targets, allowed=allowed, other_files=other_files, resumed_draft=prior, memo=memo,
             report_usage=run_records.junie_usage_recorder(record_path.parent, "migration", record["completed_capsules"]),
             prompts=LivePrompts(record_path.parent),
+            detail_recheck=recheck,
         )
     except KeyboardInterrupt as exc:
         if junie_cli.unconfirmed_junie_stop(exc) is not None:
@@ -175,6 +179,7 @@ def prepare_migration_materials(config, unit, run_path, record, worktree_root, r
     """ルール適用の判断と移行先周辺の固定資料をJunie作業領域に用意する。"""
     record_path = run_path / "run.json"
     try:
+        clear_detail_recheck(agent_root)
         target_instructions = stage_target_context(
             worktree_root, relative_targets, capsule, agent_root, policy=unit.get("target_context"),
             require_existing=target_context_was_initialized(record),
@@ -209,7 +214,7 @@ def prepare_migration_materials(config, unit, run_path, record, worktree_root, r
 
 def execute_migration_capsule(config, run_path, record, worktree_root, agent_root, relative_targets,
                                agent_targets, index, capsule_count, through_capsule,
-                               prompt, completion_path, completion_token, boundary_digest, exit_code, *, manifest,
+                               prompt, completion_path, completion_token, boundary_digest, exit_code, *, capsule, manifest,
                                verified_sources, resuming=False):
     record_path = run_path / "run.json"
     agent_context = agent_root / ".migration-context.md"
@@ -234,7 +239,9 @@ def execute_migration_capsule(config, run_path, record, worktree_root, agent_roo
     inputs = [Path(agent_context.name)]
     if boundary_digest:
         inputs.append(Path(boundary.name))
+    recheck = None
     if extra:
+        recheck = detail_recheck_plan(capsule, manifest, record)
         instructions = stage_operator_prompts(agent_root, completion_token, extra)
         inputs.append(Path(instructions))
         prompt = (
@@ -242,7 +249,8 @@ def execute_migration_capsule(config, run_path, record, worktree_root, agent_roo
             " the operator's edits. Adjust previously migrated C# if the follow-up requests it."
             f" Keep the PHP source range for this segment unchanged. Read `{instructions}`.\n\n{prompt}"
         )
-    context, report = operator_edit_context(run_path, agent_root, completion_token, inputs, record.get("operator_question"))
+    context, report = operator_edit_context(run_path, agent_root, completion_token, inputs, record.get("operator_question"),
+                                            allow_question=recheck is not None)
     guidelines, supplied = task_guidelines(agent_root, inputs)
     draft = record.get("stopped_migration_draft")
     plan, plan_hint = navigation_plan(
@@ -257,7 +265,7 @@ def execute_migration_capsule(config, run_path, record, worktree_root, agent_roo
         )
     handoff = context_handoff.handoff_prompt(run_path, agent_root, relative_targets, record, through=index,
                              draft=draft)
-    prompt = context + plan_hint + scripted_handoff + handoff + memo_request + prompt
+    prompt = context + plan_hint + scripted_handoff + handoff + memo_request + detail_recheck_prompt(recheck) + prompt
     other_files = unlisted_workspace_files(agent_root, allowed, verified_sources)
     command = junie_cli.build_command(agent_root, prompt + supplied, max_steps, guidelines=guidelines,
                                       **run_model_options(run_path, record, config))
@@ -270,6 +278,7 @@ def execute_migration_capsule(config, run_path, record, worktree_root, agent_roo
                 memo=memo, through=index,
                 report_usage=run_records.junie_usage_recorder(run_path, "migration", index),
                 prompts=LivePrompts(run_path),
+                detail_recheck=recheck,
             )
         except KeyboardInterrupt as exc:
             if junie_cli.unconfirmed_junie_stop(exc) is not None:
@@ -353,7 +362,8 @@ def execute_migration_capsule(config, run_path, record, worktree_root, agent_roo
     return exit_code, True
 
 
-def finish_migration_followups(config, run_path, record, worktree_root, agent_root, relative_targets, capsule_count):
+def finish_migration_followups(config, run_path, record, worktree_root, agent_root, relative_targets, capsule_count,
+                               *, capsule, manifest):
     record_path = run_path / "run.json"
     while record["completed_capsules"] == capsule_count and record["status"] == "editor_checkpoint":
         with editor_queue_store.editor_queue(run_path) as queue:
@@ -376,6 +386,7 @@ def finish_migration_followups(config, run_path, record, worktree_root, agent_ro
         try:
             completed = _run_editor_followup(
                 agent_root, worktree_root, relative_targets, record, record_path, config, extra,
+                capsule=capsule, manifest=manifest,
             )
         finally:
             with editor_queue_store.editor_queue(run_path) as queue:
