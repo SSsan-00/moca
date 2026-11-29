@@ -93,6 +93,7 @@ class PhpLiteralTests(unittest.TestCase):
             file.write_bytes(context.replace("\n", "\r\n").encode())
             self.assertEqual(php_literals.capsule_appends(str(file), "rows"), ["first", 'quote-"日本'])
             broken = [
+                '## php — `file.php` lines 0-0\n\n```text\n     0 | $rows[] = "zero";\n```\n',
                 context.replace('     8 | $rows[] = "first";\n', ""),
                 context.replace("     9 |", "    11 |"),
                 context.replace("     9 |", "     8 |"),

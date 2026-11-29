@@ -145,6 +145,8 @@ the original statements instead of combining uncertain ranges automatically.
     if len(excerpts) != 1:
         raise ValueError("expected exactly one complete PHP line excerpt; do not use boundary context")
     first, last, source = excerpts[0]
+    if not 1 <= first <= last:
+        raise ValueError("expected a non-empty PHP excerpt with one-based line numbers")
     lines = source.strip("\n").split("\n")
     opening = re.fullmatch(r"(`{3,})text", lines[0])
     if opening is None or lines[-1] != opening[1]:
