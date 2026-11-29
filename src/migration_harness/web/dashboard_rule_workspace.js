@@ -65,6 +65,16 @@
     }
     output.replaceChildren(entries);
   }
+  function renderApplication(preview) {
+    const overwrite = preview?.overwrite || [];
+    const rules = preview?.rules || [];
+    const item = text => Object.assign(document.createElement("li"), {textContent: text});
+    node("overwrite").hidden = !overwrite.length;
+    node("overwrite-list").replaceChildren(...overwrite.map(item));
+    node("destinations").hidden = !rules.length;
+    node("destination-list").replaceChildren(...rules.map(rule => item(
+      `${rule.destination}（${rule.usage === "required" ? "毎回適用" : `必要時に読む：${rule.description}`}）`)));
+  }
   function renderModel() {
     const selected = draft?.junie_model || "", effort = draft?.junie_effort || "";
     const options = models.slice();
@@ -98,9 +108,14 @@
   function syncEditor() {
     const editable = canEditSource();
     for (const id of ["text", "name", "import", "save-source", "discard-source"]) node(id).disabled = !editable;
+    const external = editor?.external;
+    node("external").hidden = !external;
+    if (node("external-text").textContent !== (external?.text || "")) node("external-text").textContent = external?.text || "";
+    node("save-source").textContent = external ? "競合を解消して下書きに保存" : "下書きに保存";
     node("name").readOnly = source !== "new" || !!editor?.pending;
     node("discard-source").hidden = !editor || !unsaved(editor);
-    node("accept").disabled = !editable || !draft?.proposal;
+    node("accept").disabled = !editable || !draft?.proposal
+      || draft.files.some(file => file.external_conflict && file.source === draft.proposal.source);
     for (const id of ["sources", "drafts", "retry-stop"]) node(id).disabled = busy;
     node("start").disabled = busy || !!stopError;
     for (const id of ["optimize", "save-classification", "preview", "apply"]) {
@@ -134,7 +149,8 @@
     const running = data.live?.status === "running";
     renderModel();
     const options = [new Option("新しいMarkdown", "new"), ...data.files.map(file =>
-      new Option(file.name + (file.has_required_lines && file.usage === "reference" ? "（採用済み必須行あり）" : ""), file.source))];
+      new Option(file.name + (file.has_required_lines && file.usage === "reference" ? "（採用済み必須行あり）" : "")
+        + (file.external_conflict ? "（外部変更と競合）" : ""), file.source))];
     if (was !== data.id) source = selectedSources.get(data.id) ?? data.files[0]?.source ?? "new";
     if (!options.some(item => item.value === source)) source = data.files[0]?.source ?? "new";
     node("sources").replaceChildren(...options);
@@ -151,12 +167,15 @@
       if (node("proposal-text").textContent !== proposalText) node("proposal-text").textContent = proposalText;
     }, was !== data.id);
     syncSend();
-    node("unresolved").textContent = data.unresolved.join("／");
+    const conflicts = data.files.filter(file => file.external_conflict).map(file => file.name);
+    const unresolved = conflicts.length ? [`外部変更と競合：${conflicts.join("、")}`, ...data.unresolved] : data.unresolved;
+    node("unresolved").textContent = unresolved.join("／");
     node("stop").hidden = !running;
     const preview = data.preview;
     node("review").hidden = !preview;
     token = preview?.token;
     renderDiff(preview?.text_diff);
+    renderApplication(preview);
     clearTimeout(timer);
     if (running) timer = setTimeout(poll, 400);
     if (data.live?.status === "error") status(data.live.text);
@@ -271,7 +290,7 @@
       if (generation !== sourceRequest) return;
       node("text").value = response.text;
       uploadedBytes = undefined;
-      editor = {id: draft.id, source, revision: response.revision, version: response.version,
+      editor = {id: draft.id, source, revision: response.revision, version: response.version, external: response.external,
         text: node("text").value, savedText: node("text").value, name: node("name").value, savedName: node("name").value};
       syncEditor();
     } catch (error) {
@@ -311,11 +330,12 @@
             && (!file.pending || file === editor)) file.revision = result.revision;
       }
       display(result);
-      if (action === "start" || was !== result.id) await loadSource();
+      if (action === "start" || was !== result.id || result.external_updated) await loadSource();
       else if (acceptedSource === source && source !== "new") await loadSource({retainText: true});
       if (["start", "apply"].includes(action)) await refresh();
-      if (action === "apply") status(demo ? "デモの反映が完了しました。実際のTOMLは変わりません。" :
-        "TOMLに反映しました。次のRunから適用されます。");
+      if (action === "apply" && result.applied) status(demo ? "デモ内のルールを更新しました。" :
+        "ルールを反映しました。次のRunから使われます。");
+      else if (result.review_notice) status(result.review_notice);
       if (["message", "optimize"].includes(action) && input.value === extra.text) input.value = "";
       return result;
     } catch (error) {
@@ -419,6 +439,7 @@
     file.savedName = node("name").value;
     file.savedText = request.text;
     file.savedBytes = request.bytes;
+    if (request.external_version) file.external = undefined;
     delete file.pending;
     rememberEditor();
     return true;
@@ -427,13 +448,14 @@
     if (!canEditSource()) return;
     ++sourceRequest;
     rememberEditor();
-    const {pending, text, name, bytes} = editor;
+    const {pending, text, name, bytes, external} = editor;
     if (pending && !await saveSource(pending)) return;
     if (!pending || pending.text !== text || pending.name !== name || pending.bytes !== bytes) {
       if (!await saveSource({source, revision: editor.revision, base_version: editor.version,
-        save_id: crypto.randomUUID().replaceAll("-", ""), text, name: node("name").value, bytes})) return;
+        save_id: crypto.randomUUID().replaceAll("-", ""), text, name: node("name").value, bytes,
+        external_version: editor.external?.version})) return;
     }
-    status("下書きに保存しました。");
+    status(external ? "競合を解消して下書きに保存しました。" : "下書きに保存しました。");
   });
   node("discard-source").addEventListener("click", () => {
     if (!canEditSource() || !unsaved(editor) || !window.confirm("未保存の編集を破棄して、保存済みの本文を読み直しますか？")) return;

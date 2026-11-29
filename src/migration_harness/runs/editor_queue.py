@@ -9,13 +9,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from difflib import unified_diff
 from pathlib import Path
-from subprocess import run
-from tempfile import TemporaryDirectory
 from typing import Any, Iterator
 
 from . import run_records, worktree_targets as target_files
 from ..files import safe_target
 from ..saved_state import content_hash, nonempty_text, saved_object, versionless_record
+from ..text_merge import merge_bytes
 from .migration_draft import save_stopped_migration
 from .run_records import lock_run_record, replace_run_record
 from .worktree_targets import (
@@ -348,16 +347,11 @@ def merge_edit(base: str, draft: str, current: str) -> str | None:
         return draft
     if base == draft:
         return current
-    with TemporaryDirectory() as directory:
-        paths = [Path(directory) / name for name in ("current", "base", "draft")]
-        for path, text in zip(paths, (current, base, draft), strict=True):
-            path.write_bytes(text.encode("utf-8"))
-        merged = run(["git", "merge-file", "-p", *(str(path) for path in paths)], capture_output=True)
-    if merged.returncode == 0:
-        return editor_text(merged.stdout.decode("utf-8"))
-    if 0 < merged.returncode <= 127 and merged.stdout:
-        return None
-    raise ValueError("C# の変更を合流できませんでした。Git と対象ファイルを確認してください。")
+    try:
+        merged = merge_bytes(base.encode("utf-8"), draft.encode("utf-8"), current.encode("utf-8"))
+    except ValueError as exc:
+        raise ValueError("C# の変更を合流できませんでした。Git と対象ファイルを確認してください。") from exc
+    return editor_text(merged.decode("utf-8")) if merged is not None else None
 
 
 def _operator_edit_diff(before, after):

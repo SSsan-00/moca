@@ -20,11 +20,12 @@ import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
 from . import rule_pack
-from ..config import load_config, resolve_project_root, validate_junie_model, validate_rule_usage
+from ..config import resolve_project_root, resolve_rule_root, validate_junie_model, validate_rule_usage
 from ..files import harness_asset, has_symlink_component, safe_target, sha256_file
 from ..junie.junie_cli import dashboard_reply_style
 from ..junie.reply_text import DuplicateJsonKey
 from .rule_chat import RuleChat, decode_reply
+from .rule_writeback import FileUpdate, commit_files, merge_markdown
 
 _MAX_SOURCE = 2 * 1024 * 1024
 _SOURCE_SUFFIXES = {".md", ".markdown", ".txt"}
@@ -98,9 +99,19 @@ def _accepted_edit(receipt):
     return {"id": receipt["id"], "source": receipt["source"], "version": receipt["sha256"]}
 
 
-def _advance_edit_revision(state, addition, receipt=None):
+def _accept_external_version(state, source, version):
+    state.setdefault("external_versions", {})[source] = version
+    state["external_conflicts"].pop(source, None)
+    registered = state["originals"][source]["path"]
+    if registered in state["origins"]:
+        state["origins"][registered] = version
+
+
+def _advance_edit_revision(state, addition, receipt=None, resolution=None):
     if addition is not None:
         state["files"].append(addition)
+    if resolution is not None:
+        _accept_external_version(state, resolution["source"], resolution["version"])
     state["revision"] += 1
     if receipt is not None:
         state.setdefault("edit_receipts", {})[receipt["id"]] = receipt
@@ -124,7 +135,7 @@ def _read_draft_state(path):
     version = _draft_state_digest(state)
     if version == pending["state_before"]:
         if digest == pending["body_after"]:
-            _advance_edit_revision(state, pending["addition"], pending.get("edit_receipt"))
+            _advance_edit_revision(state, pending["addition"], pending.get("edit_receipt"), pending.get("external_resolution"))
             if _draft_state_digest(state) != pending["state_after"]:
                 raise ValueError("下書きの版と保存記録が一致しません。")
             _json(state_path, state)
@@ -142,6 +153,23 @@ def _decode(data):
     if b"\0" in data:
         raise ValueError("Markdownはテキストではありません。")
     return data.decode("utf-8-sig")
+
+
+def _external_bytes(path, version):
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9a-f]{64}", version):
+        raise ValueError("外部の変更の版を読み取れません。")
+    saved = safe_target(path, Path("external") / version)
+    with saved.open("rb") as stream:
+        data = stream.read(_MAX_SOURCE + 1)
+    if _digest(data) != version:
+        raise ValueError("取り込んだ外部ファイルの版が一致しません。")
+    return data
+
+
+def _writeback_base(path, state, source):
+    if version := state.get("external_versions", {}).get(source):
+        return _external_bytes(path, version)
+    return safe_target(path, Path("baseline") / source).read_bytes()
 
 
 def _diff(before, after, name):
@@ -190,27 +218,28 @@ class RuleWorkspace:
         return [(item, safe_target(root, Path(directory) / item["source"])) for item in meta["files"]]
 
     def _config(self):
-        path = Path(self.config["config_path"])
+        path = Path(self.config["config_path"]).resolve()
         data = path.read_bytes()
         parsed = tomllib.loads(data.decode("utf-8"))
         project = parsed.get("project", {})
         root = resolve_project_root(project, path)
         _require_same_project(root, Path(self.config["project_root"]))
-        return root, data, project.get("migration_rules", [])
+        return root, resolve_rule_root(project, path, root), data, project.get("migration_rules", [])
 
     def first_registered_source(self):
-        project_root, _, rules = self._config()
-        for item in rules:
-            try:
-                path = (project_root / item["path"]).expanduser()
-                if path.suffix.lower() not in _SOURCE_SUFFIXES or path.is_symlink() or not path.is_file():
+        with self.lock:
+            _, rule_root, _, rules = self._config()
+            for item in rules:
+                try:
+                    path = rule_root / Path(item["path"]).expanduser()
+                    if path.suffix.lower() not in _SOURCE_SUFFIXES or path.is_symlink() or not path.is_file():
+                        continue
+                    with path.open("rb") as stream:
+                        text = _decode(stream.read(_MAX_SOURCE + 1))
+                except (OSError, ValueError, KeyError, TypeError):
                     continue
-                with path.open("rb") as stream:
-                    text = _decode(stream.read(_MAX_SOURCE + 1))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-            if text.strip():
-                return {"name": path.name, "text": text}
+                if text.strip():
+                    return {"name": path.name, "text": text}
         return None
 
     def _new_file_entry(self, meta, name, data, *, usage="required", description=""):
@@ -231,48 +260,60 @@ class RuleWorkspace:
         _write(path / "sources" / source, data)
         if baseline:
             _write(path / "baseline" / source, data)
+        return source
 
     def start(self):
         self._check_idle()
-        project_root, content, rules = self._config()
+        project_root, rule_root, content, rules = self._config()
         if self.active_id:
             self._disconnect()
         identifier = uuid4().hex
         path = self.root() / identifier
         path.mkdir()
-        meta = {"id": identifier, "base": _digest(content), "origins": {}, "files": [], "messages": [], "unresolved": [], "revision": 0,
+        meta = {"id": identifier, "base": _digest(content), "rule_root": str(rule_root), "origins": {}, "originals": {},
+                "files": [], "messages": [], "unresolved": [], "revision": 0,
                 "junie_model": self.config.get("junie_model"), "junie_effort": self.config.get("junie_effort")}
         try:
             (path / "sources").mkdir()
             (path / "baseline").mkdir()
-            old = self._managed_active(project_root, rules, origins=meta["origins"])
+            old = self._managed_active(rule_root, rules, origins=meta["origins"])
             if old:
                 previous = rule_pack.read_json(old / "state.json")
                 meta["accepted_plan"] = rule_pack.read_json(old / "published" / "plan.json")
                 for item, file in self._files(old / "published", previous):
-                    self._new_file(path, meta, item["name"], file.read_bytes(), baseline=True,
-                                   usage=item["usage"], description=item["description"])
+                    data = file.read_bytes()
+                    source = self._new_file(path, meta, item["name"], data, baseline=True,
+                                            usage=item["usage"], description=item["description"])
+                    if origin := previous.get("originals", {}).get(item["source"]):
+                        meta["originals"][source] = origin
             else:
                 for item in rules:
-                    value = (project_root / item["path"]).expanduser()
+                    value = rule_root / Path(item["path"]).expanduser()
                     if value.is_symlink() or not value.is_file() or value.stat().st_size > _MAX_SOURCE:
                         raise ValueError("既存ルールは上限内の通常のUTF-8ファイルを指定してください。")
                     data = value.read_bytes()
                     meta["origins"][item["path"]] = _digest(data)
-                    self._new_file(path, meta, value.name, data, baseline=True,
-                                   usage=item.get("usage", "required"), description=item.get("description", ""))
+                    source = self._new_file(path, meta, value.name, data, baseline=True,
+                                            usage=item.get("usage", "required"), description=item.get("description", ""))
+                    target = value.resolve()
+                    if self._generated_draft(target) is None:
+                        meta["originals"][source] = {"path": item["path"], "source_path": str(value), "target": str(target)}
             _write(path / "config.before.toml", content)
             _json(path / "state.json", meta)
+            external_updated = bool(old and self._sync_originals(path, meta, project_root, rule_root, rules))
         except _CONFIG_EXCEPTIONS:
             shutil.rmtree(path)
             raise
-        return self.snapshot(identifier)
+        result = self.snapshot(identifier)
+        if external_updated:
+            result["review_notice"] = "外部の変更を下書きに取り込みました。必要に応じてルールの配置を確認してください。"
+        return result
 
-    def _registered_versions(self, project_root, rules):
+    def _registered_versions(self, rule_root, rules):
         versions = {}
         for item in rules:
             name = item["path"]
-            path = (project_root / name).expanduser()
+            path = rule_root / Path(name).expanduser()
             try:
                 if path.is_symlink() or not path.is_file():
                     raise OSError
@@ -281,22 +322,30 @@ class RuleWorkspace:
                 raise ValueError(f"登録元のルールを読み取れません: {name}。原本を確認して新しい下書きに取り込み直してください。") from exc
         return versions
 
-    def _verify_origins(self, state, project_root, rules):
+    def _verify_origins(self, state, rule_root, rules, *, allow_external=False):
         expected = state.get("origins")
-        if expected is None or expected != self._registered_versions(project_root, rules):
-            raise ValueError("登録元のルールの版が一致しません。下書きは保持されています。新しい下書きに取り込み直してください。")
+        if expected is None:
+            raise ValueError("登録元の版が記録されていません。新しい下書きに取り込み直してください。")
+        if allow_external:
+            editable = {origin["path"] for origin in state["originals"].values()}
+            expected = {name: version for name, version in expected.items() if name not in editable}
+            rules = [item for item in rules if item["path"] not in editable]
+        if expected != self._registered_versions(rule_root, rules):
+            raise ValueError("登録元のルールの版が変わりました。元ファイルを確認し、もう一度差分を確認してください。")
 
-    def _managed_active(self, project_root, rules, *, origins=None):
-        paths = [(project_root / item["path"]).resolve() for item in rules]
-        if not paths:
-            return None
+    def _generated_draft(self, path):
         root = self.root().resolve()
-        if not paths[0].is_relative_to(root):
+        if not path.is_relative_to(root):
             return None
-        relative = paths[0].relative_to(root)
-        if not relative.parts or not _ID.fullmatch(relative.parts[0]):
+        parts = path.relative_to(root).parts
+        if len(parts) >= 4 and parts[1:3] == ("published", "generated") and _ID.fullmatch(parts[0]):
+            return parts[0]
+        return None
+
+    def _managed_active(self, rule_root, rules, *, origins=None):
+        paths = [(rule_root / Path(item["path"]).expanduser()).resolve() for item in rules]
+        if not paths or (identifier := self._generated_draft(paths[0])) is None:
             return None
-        identifier = relative.parts[0]
         pack = self.draft(identifier)
         state = rule_pack.read_json(pack / "state.json")
         export = pack / "published"
@@ -304,7 +353,7 @@ class RuleWorkspace:
             return None
         try:
             if origins is not None:
-                origins.update(self._registered_versions(project_root, rules))
+                origins.update(self._registered_versions(rule_root, rules))
             rule_pack.verify(export)
         except (OSError, ValueError) as exc:
             if origins is None:
@@ -337,9 +386,12 @@ class RuleWorkspace:
                 return {"drafts": drafts[:30], **stop}
             state = _read_draft_state(self.draft(identifier))
             accepted = self._accepted_required(state)
-            for internal in ("accepted_plan", "classified_sources", "plan_sources", "edit_receipts"):
+            conflicts = state.pop("external_conflicts", {})
+            for internal in ("accepted_plan", "classified_sources", "plan_sources", "edit_receipts", "originals",
+                             "external_versions", "rule_root"):
                 state.pop(internal, None)
-            files = [{**item, "has_required_lines": item["source"] in accepted} for item in state["files"]]
+            files = [{**item, "has_required_lines": item["source"] in accepted,
+                      **({"external_conflict": True} if item["source"] in conflicts else {})} for item in state["files"]]
             return {"junie_model": self.config.get("junie_model"), "junie_effort": self.config.get("junie_effort"),
                     **state, **stop, "files": files, "live": self.live if identifier == self.active_id else None}
 
@@ -349,7 +401,10 @@ class RuleWorkspace:
             state = _read_draft_state(path)
             file = self._source(path, state, source)
             data = file.read_bytes()
-            return {"text": _decode(data), "revision": state["revision"], "version": _digest(data)}
+            result = {"text": _decode(data), "revision": state["revision"], "version": _digest(data)}
+            if version := state.get("external_conflicts", {}).get(source):
+                result["external"] = {"version": version, "text": _decode(_external_bytes(path, version))}
+            return result
 
     def _source(self, path, state, source):
         if not isinstance(source, str) or not _SOURCE.fullmatch(source) or source not in {f["source"] for f in state["files"]}:
@@ -370,6 +425,7 @@ class RuleWorkspace:
                 raise ValueError("Markdownを読み込めません。") from None
         source = action.get("source")
         addition = None
+        resolution = None
         if source == "new":
             addition = self._new_file_entry(state, action.get("name"), data)
             source = addition["source"]
@@ -382,16 +438,24 @@ class RuleWorkspace:
             original = file.read_bytes()
             if "base_version" in action and action["base_version"] != _digest(original):
                 raise ValueError("下書きが更新済みです。再読み込みしてください。")
-            if not encoded and original.replace(b"\r\n", b"").find(b"\n") < 0 and b"\r\n" in original:
+            external = state.get("external_conflicts", {}).get(source)
+            if external != action.get("external_version"):
+                raise ValueError("最新の外部の版を確認してから、競合を解消してください。")
+            if external is not None:
+                resolution = {"source": source, "version": external}
+                original_style = _external_bytes(path, external)
+            else:
+                original_style = original
+            if not encoded and original_style.replace(b"\r\n", b"").find(b"\n") < 0 and b"\r\n" in original_style:
                 data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-            if not encoded and original.startswith(b"\xef\xbb\xbf"):
+            if not encoded and original_style.startswith(b"\xef\xbb\xbf"):
                 data = b"\xef\xbb\xbf" + data
             _decode(data)
         state_before = _draft_state_digest(state) if original != data else None
         body_after = _digest(data)
         confirmation = ({**identity, "source": source, "revision": state["revision"] + 1, "sha256": body_after}
                         if identity is not None else None)
-        _advance_edit_revision(state, addition, confirmation)
+        _advance_edit_revision(state, addition, confirmation, resolution)
         state_path = path / "state.json"
         if state_before is None:
             _json(state_path, state)
@@ -400,7 +464,7 @@ class RuleWorkspace:
         _json(receipt, {"source": source, "addition": addition,
                         "state_before": state_before, "state_after": _draft_state_digest(state),
                         "body_before": _digest(original) if original is not None else None, "body_after": body_after,
-                        "edit_receipt": confirmation})
+                        "edit_receipt": confirmation, "external_resolution": resolution})
         _write(file, data)
         _json(state_path, state)
         receipt.unlink()
@@ -602,17 +666,187 @@ class RuleWorkspace:
             if (old_required & Counter(current)) - new_required:
                 raise ValueError("採用済みの必須行を詳細へ移す案は自動反映できません。原文の分類を明示して確認してください。")
 
-    def _patch(self, original, export):
-        document = tomlkit.parse(original.decode("utf-8"))
-        fragment = tomlkit.parse((export / "generated" / "rules.toml").read_text(encoding="utf-8"))
+    @staticmethod
+    def _original_target(project_root, origin):
+        path = Path(origin["source_path"]) if "source_path" in origin else project_root / Path(origin["path"]).expanduser()
+        target = Path(origin["target"])
+        if path.is_symlink() or path.resolve() != target:
+            raise ValueError(f"登録元のパスが変わりました: {path}。新しい下書きに取り込み直してください。")
+        if not path.is_file():
+            raise ValueError(f"登録元のルールが見つかりません: {path}。元のパスに戻してから差分を確認してください。")
+        return target
+
+    def _remember_originals(self, path, state, rule_root, rules):
+        if "originals" in state:
+            return
+        if "origins" not in state:
+            raise ValueError("登録元の版が記録されていません。新しい下書きに取り込み直してください。")
+        originals = {}
+        if not state.get("accepted_plan"):
+            backups = self._files(path, state, "baseline")
+            for rule, (item, backup) in zip(rules, backups[:len(rules)], strict=True):
+                name = rule["path"]
+                if not backup.is_file() or sha256_file(backup) != state["origins"].get(name):
+                    raise ValueError("登録元と下書きの対応が確認できません。新しい下書きに取り込み直してください。")
+                source_path = rule_root / Path(name).expanduser()
+                target = source_path.resolve()
+                if self._generated_draft(target) is None:
+                    originals[item["source"]] = {"path": name, "source_path": str(source_path), "target": str(target)}
+        state["originals"] = originals
+
+    def _sync_originals(self, path, state, project_root, rule_root, rules):
+        self._verify_origins(state, rule_root, rules, allow_external=True)
+        updated = {**state, "origins": state["origins"].copy(),
+                   "external_versions": state.get("external_versions", {}).copy(),
+                   "external_conflicts": state.get("external_conflicts", {}).copy()}
+        conflicts = updated["external_conflicts"]
+        originals = state["originals"]
+        snapshots, edits = {}, []
+        changed = False
+        for item, source_file in self._files(path, state):
+            source = item["source"]
+            if source not in originals:
+                continue
+            base = _writeback_base(path, state, source)
+            target = self._original_target(project_root, originals[source])
+            with target.open("rb") as stream:
+                current = stream.read(_MAX_SOURCE + 1)
+            if current == base:
+                if source in conflicts:
+                    del conflicts[source]
+                    changed = True
+                continue
+            if not _decode(current).strip():
+                raise ValueError(f"登録元のMarkdownが空です。外部ファイルを確認してください: {target}")
+            version = _digest(current)
+            if conflicts.get(source) == version:
+                continue
+            saved = safe_target(path, Path("external") / version).resolve()
+            if saved.exists():
+                _external_bytes(path, version)
+            else:
+                snapshots[saved] = FileUpdate(saved, None, current)
+            previous = source_file.read_bytes()
+            merged = merge_markdown(base, previous, current)
+            if merged is None or len(merged) > _MAX_SOURCE or not _decode(merged).strip():
+                conflicts[source] = version
+            else:
+                _accept_external_version(updated, source, version)
+                if merged != previous:
+                    edits.append(FileUpdate(source_file.resolve(), previous, merged))
+            changed = True
+        if not changed:
+            return False
+        if updated.get("plan") and "plan_sources" not in updated:
+            updated["plan_sources"] = {item["source"]: sha256_file(file) for item, file in self._files(path, state)}
+        updated["revision"] += 1
+        updated.pop("preview", None)
+        updated.pop("proposal", None)
+        metadata = safe_target(path, Path("state.json")).resolve()
+        saved_state = FileUpdate(metadata, metadata.read_bytes(), rule_pack.json_text(updated).encode("utf-8"))
+        commit_files([*snapshots.values(), *edits, saved_state])
+        state.clear()
+        state.update(updated)
+        return True
+
+    @staticmethod
+    def _whole_file_rules(state, plan, inventory):
+        sizes = {item["path"]: item["lines"] for item in inventory}
+        assignments = {}
+        for doc in plan["documents"]:
+            usage = "required" if doc["path"] == "Agent.md" else "reference"
+            if usage == "reference" and len(doc["parts"]) != 1:
+                return None
+            for part in doc["parts"]:
+                source = part["source"]
+                if part["start"] != 1 or part["end"] != sizes[source]:
+                    return None
+                assignments[source] = {"usage": usage, "description": doc.get("description", ""), "parts": [part]}
+        expected = [item["source"] for usage in ("required", "reference") for item in state["files"]
+                    if assignments[item["source"]]["usage"] == usage]
+        return assignments if list(assignments) == expected else None
+
+    def _application(self, path, state, project_root, config, export, plan, inventory, *, preview=False):
+        originals = state["originals"]
+        backups = self._files(path, state, "baseline")
+        direct = None
+        if not state.get("accepted_plan") and all(item["source"] in originals or not backup.exists()
+                                                 for item, backup in backups):
+            direct = self._whole_file_rules(state, plan, inventory)
+        updates, registered = {}, []
+        for item, backup in backups:
+            source = item["source"]
+            if origin := originals.get(source):
+                target = self._original_target(project_root, origin)
+                destination, before = origin["path"], _writeback_base(path, state, source)
+            elif direct is not None:
+                name = item["name"]
+                if (re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or
+                        re.fullmatch(r"(?i:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])", name.split(".")[0].rstrip())):
+                    name = source
+                target = safe_target(path, Path("registered") / Path(source).stem / name).resolve()
+                destination, before = target.as_posix(), None
+            else:
+                continue
+            data = safe_target(export, Path("sources") / source).read_bytes()
+            update = FileUpdate(target, before, data)
+            if target in updates and update != updates[target]:
+                raise ValueError(f"同じルールファイルに異なる変更があります: {target}。各下書きの内容をそろえてください。")
+            updates[target] = update
+            if direct is not None:
+                entry = direct[source]
+                if entry["usage"] == item["usage"] == "required":
+                    entry["description"] = item["description"]
+                registered.append({**entry, "destination": destination})
+        overwrite = [str(update.path) for update in updates.values()
+                     if update.before is not None and update.before != update.after]
+        if direct is None:
+            if preview:
+                rule_pack.build(export)
+            rule_pack.verify(export)
+            registered = [
+                {"destination": (export / "generated" / doc["path"]).as_posix(),
+                 "usage": "required" if doc["path"] == "Agent.md" else "reference",
+                 "description": doc.get("description", ""), "parts": doc["parts"]}
+                for doc in plan["documents"]
+            ]
+        candidate = self._patch(config, export, registered if direct is not None else None)
+        return candidate, list(updates.values()), registered, overwrite
+
+    def _patch(self, original, export, direct):
+        original_text = original.decode("utf-8")
+        document = tomlkit.parse(original_text)
         project = document["project"]
         previous = project.get("migration_rules", [])
         if not isinstance(previous, list):
             raise ValueError("プロジェクトのルール登録が配列ではありません。")
+        if direct is not None and len(previous) == len(direct) and all(
+            table["path"] == entry["destination"] and table.get("usage", "required") == entry["usage"]
+            and table.get("description", "") == entry["description"] for table, entry in zip(previous, direct)
+        ):
+            return original_text
+        if any(not isinstance(table, tomlkit.items.Table) for table in previous):
+            raise ValueError("既存ルール登録は [[project.migration_rules]] を使用してください。")
+        if direct is not None:
+            if not previous:
+                previous = tomlkit.aot()
+                project["migration_rules"] = previous
+            for index, entry in enumerate(direct):
+                if index >= len(previous):
+                    table = tomlkit.table()
+                    table["path"] = entry["destination"]
+                    previous.append(table)
+                else:
+                    table = previous[index]
+                    if table["path"] != entry["destination"]:
+                        raise ValueError("登録元と下書きの対応が変わりました。新しい下書きに取り込み直してください。")
+                for key, default in (("usage", "required"), ("description", "")):
+                    if entry[key] != table.get(key, default):
+                        table[key] = entry[key]
+            return tomlkit.dumps(document)
+        fragment = tomlkit.parse((export / "generated" / "rules.toml").read_text(encoding="utf-8"))
         comments = []
         for table in previous:
-            if not isinstance(table, tomlkit.items.Table):
-                raise ValueError("既存ルール登録は [[project.migration_rules]] を使用してください。")
             if table.trivia.comment:
                 comments.append(table.trivia.comment)
             for key, item in table.value.body:
@@ -632,13 +866,10 @@ class RuleWorkspace:
             raise ValueError("ルール以外の設定に差分があります。反映できません。")
         return result
 
-    def _preview(self, path, state):
+    def _preview(self, path, state, project_root, rule_root, config, rules):
         if state["unresolved"]:
             raise ValueError("未解決の指摘があります。Junieと続けて確認してください。")
-        project_root, config, rules = self._config()
-        if state["base"] != _digest(config):
-            raise ValueError("TOMLが更新されています。新しい下書きに変更を取り込み直してください。")
-        self._verify_origins(state, project_root, rules)
+        self._verify_origins(state, rule_root, rules)
         export = _directory(path, Path("published"))
         if export.exists():
             shutil.rmtree(export)
@@ -651,78 +882,118 @@ class RuleWorkspace:
                 data = source.read_bytes()
                 (sources / item["source"]).write_bytes(data)
                 old = safe_target(path, Path("baseline") / item["source"])
-                delta = _diff(_decode(old.read_bytes()) if old.exists() else "", _decode(data), item["name"])
+                before = _writeback_base(path, state, item["source"]) if old.exists() else b""
+                delta = _diff(_decode(before), _decode(data), item["name"])
                 if delta:
                     changed.append(delta)
             rule_pack.snapshot(export)
             inventory, texts = rule_pack.source_files(export)
             plan = state.get("plan")
-            if plan and state.get("accepted_plan") and state.get("plan_sources") != {
-                info["path"]: info["sha256"] for info in inventory
-            }:
-                raise ValueError("整理案の確認後に原文が変わりました。配置を確認し直してください。")
+            plan_sources = state.get("plan_sources")
+            if plan and (plan_sources is not None or state.get("accepted_plan")) and plan_sources != {
+                    info["path"]: info["sha256"] for info in inventory}:
+                raise ValueError("整理案の確認後に原文が変わりました。整理案を作り直すか、原文の分類を明示してから差分を確認してください。")
             plan = plan or self._default_plan(path, state, inventory)
             _json(export / "plan.json", plan)
-            rule_pack.build(export)
+            rule_pack.render(export)
             self._verify_source_scope(path, state, plan, texts)
-            rule_pack.verify(export)
-            new_config = self._patch(config, export)
-            new_bytes = new_config.encode()
-            rule_summary = [
-                {"destination": doc["path"], "usage": "required" if doc["path"] == "Agent.md" else "reference",
-                 "description": doc.get("description", ""), "parts": doc["parts"]}
-                for doc in plan["documents"]
-            ]
-            token = self._preview_version(path, state, export, new_bytes)
+            new_config, updates, rule_summary, overwrite = self._application(
+                path, state, project_root, config, export, plan, inventory, preview=True)
+            for update in updates:
+                update.verify(update.before)
+            token = self._preview_version(path, state, export, new_config.encode(), updates)
             state["preview"] = {"token": token, "text_diff": "".join(changed),
-                                "toml_diff": _diff(config.decode(), new_config, "harness.toml"), "rules": rule_summary}
+                                "toml_diff": _diff(config.decode(), new_config, "harness.toml"),
+                                "rules": rule_summary, "overwrite": overwrite}
             return state["preview"]
         except _CONFIG_EXCEPTIONS:
             shutil.rmtree(export)
             state.pop("preview", None)
             raise
 
-    def _preview_version(self, path, state, export, config):
+    def _preview_version(self, path, state, export, config, updates):
         info = [(item["source"], _digest(source.read_bytes())) for item, source in self._files(path, state)]
         frozen = rule_pack.read_json(export / "sources.json")["sources"]
         if sorted(info) != sorted((entry["path"], entry["sha256"]) for entry in frozen):
             raise ValueError("下書きが確認時から変わりました。差分を再確認してください。")
-        payload = [state["base"], state["revision"], info, _digest((export / "plan.json").read_bytes()), _digest(config)]
+        files = [(str(item.path), _digest(item.before) if item.before is not None else None, _digest(item.after))
+                 for item in updates]
+        payload = [state["base"], state["revision"], info, _digest((export / "plan.json").read_bytes()), _digest(config), files]
         return _digest(rule_pack.json_text(payload).encode())
 
-    def _apply(self, path, state, action, apply_config):
-        if action.get("confirmed") is not True or state.get("unresolved"):
-            raise ValueError("原文の条件・例外・優先順位を確認してから反映してください。")
-        project_root, config, rules = self._config()
-        if state["base"] != _digest(config):
-            raise ValueError("TOMLが更新されています。上書きは行いませんでした。")
+    def _apply(self, path, state, project_root, rule_root, config, rules, apply_config):
         export = _directory(path, Path("published"))
-        rule_pack.verify(export)
-        self._verify_source_scope(path, state, rule_pack.read_json(export / "plan.json"), rule_pack.source_files(export)[1])
-        candidate = self._patch(config, export)
-        version = self._preview_version(path, state, export, candidate.encode())
-        if action.get("preview") != version or (state.get("preview") or {}).get("token") != version:
+        rule_pack.render(export)
+        plan = rule_pack.read_json(export / "plan.json")
+        inventory, texts = rule_pack.source_files(export)
+        self._verify_source_scope(path, state, plan, texts)
+        candidate, updates, _, _ = self._application(path, state, project_root, config, export, plan, inventory)
+        version = self._preview_version(path, state, export, candidate.encode(), updates)
+        if state["preview"]["token"] != version:
             raise ValueError("差分が更新されました。再確認してください。")
-        def verify_origins(normalized_root):
-            _require_same_project(normalized_root, project_root)
-            self._verify_origins(state, project_root, rules)
+        applied = {**state, "applied": True}
+        del applied["preview"]
+        metadata = safe_target(path, Path("state.json")).resolve()
+        state_update = FileUpdate(metadata, metadata.read_bytes(), rule_pack.json_text(applied).encode("utf-8"))
+
+        def commit(normalized, settings_path, candidate_path):
+            _require_same_project(Path(normalized["project_root"]), project_root)
+            if Path(normalized["rule_root"]) != rule_root or self._config()[1] != rule_root:
+                raise ValueError("ルールフォルダーの場所が変わりました。新しい下書きに取り込み直してください。")
+            self._verify_origins(state, rule_root, rules)
+            for origin in state["originals"].values():
+                self._original_target(project_root, origin)
+            if settings_path.read_bytes() != config:
+                raise ValueError("設定ファイルが更新されています。差分を再確認してください。")
+            settings_update = FileUpdate(settings_path.resolve(), config, candidate_path.read_bytes())
+            commit_files([*updates, settings_update, state_update])
 
         if self.active_id == state["id"]:
             self._disconnect()
-        apply_config(candidate, state["base"], verify_origins)
-        state["applied"] = True
-        state.pop("preview", None)
+        apply_config(candidate, state["base"], commit)
+
+    def _review(self, path, state, action, apply_config):
+        applying = action["action"] == "apply"
+        if applying and (action.get("confirmed") is not True or state.get("unresolved")):
+            raise ValueError("原文の条件・例外・優先順位を確認してから反映してください。")
+        project_root, rule_root, config, rules = self._config()
+        if state["base"] != _digest(config):
+            raise ValueError("TOMLが更新されています。新しい下書きに変更を取り込み直してください。")
+        if Path(state.get("rule_root", project_root)) != rule_root:
+            raise ValueError("ルールフォルダーの場所が変わりました。新しい下書きに取り込み直してください。")
+        if applying and ("originals" not in state or not state.get("preview")
+                         or action.get("preview") != state["preview"]["token"]):
+            raise ValueError("差分を再確認してください。")
+        self._remember_originals(path, state, rule_root, rules)
+        updated = self._sync_originals(path, state, project_root, rule_root, rules)
+        notice = ""
+        if state.get("external_conflicts"):
+            notice = "外部の変更と競合しています。該当する原文を選び、両方の変更を確認してください。"
+        elif applying and not updated:
+            self._apply(path, state, project_root, rule_root, config, rules, apply_config)
+        else:
+            try:
+                self._preview(path, state, project_root, rule_root, config, rules)
+                _json(path / "state.json", state)
+                if updated:
+                    notice = "外部の変更を下書きに取り込みました。現在の差分を確認してから適用してください。"
+            except _CONFIG_EXCEPTIONS as exc:
+                if not updated:
+                    raise
+                notice = f"外部の変更を下書きに取り込みました。{exc}"
+        return {**self.snapshot(state["id"]), "external_updated": updated, "review_notice": notice}
 
     def _archives(self):
-        project_root, _, rules = self._config()
-        active = self._managed_active(project_root, rules)
+        _, rule_root, _, rules = self._config()
+        active = self._managed_active(rule_root, rules)
         if active is None:
             return []
         entries = []
         for path in self.root().iterdir():
             if _ID.fullmatch(path.name) and not path.is_symlink() and (path / "state.json").is_file():
                 state = rule_pack.read_json(path / "state.json")
-                if state.get("applied"):
+                export = path / "published"
+                if state.get("applied") and any((export / name).is_dir() for name in ("generated", "generated-archived")):
                     entries.append((path, (path / "state.json").stat().st_mtime_ns))
         ordered = sorted(entries, key=lambda item: item[1], reverse=True)
         protected = {active}
@@ -808,6 +1079,8 @@ class RuleWorkspace:
                 if not isinstance(save_id, str) or not re.fullmatch(r"[0-9a-f]{32}", save_id):
                     raise ValueError("下書きの保存IDが正しくありません。")
                 intent = {key: action.get(key) for key in ("revision", "source", "name", "text", "bytes", "base_version")}
+                if "external_version" in action:
+                    intent["external_version"] = action["external_version"]
                 identity = {"id": save_id, "intent": _draft_state_digest(intent)}
                 if receipt := state.get("edit_receipts", {}).get(save_id):
                     if receipt["intent"] != identity["intent"]:
@@ -870,10 +1143,8 @@ class RuleWorkspace:
                 self.worker = Thread(target=self._turn, args=(path, state, message, kind == "optimize"), daemon=True)
                 self.worker.start()
                 return self.snapshot(identifier)
-            elif kind == "preview":
-                self._preview(path, state)
-            elif kind == "apply":
-                self._apply(path, state, action, apply_config)
+            elif kind in {"preview", "apply"}:
+                return self._review(path, state, action, apply_config)
             else:
                 raise ValueError("未対応のルール整理操作です。")
             _json(path / "state.json", state)

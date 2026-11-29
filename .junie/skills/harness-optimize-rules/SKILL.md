@@ -77,7 +77,7 @@ python tools/rule_pack.py verify rule-workspace/LegacyApp
 
 分割した場合の `generated/rules.toml` は絶対パスの**設定断片**であり、完全な設定ファイルではない。`Agent.md` は `required`、詳細は読む場面の `description` を伴う `reference` として `[[project.migration_rules]]` に登録する。既存ファイルの分類だけを変える場合は、該当登録の `usage` と `description` だけを編集する。`[[project.references]]` の参考実装とは区別する。
 
-案内だけなら、対象の旧登録と置換する新登録を示す。ダッシュボードでは **プロジェクト共通の移行ルール** に絶対パスを入力し、Agentを **毎回適用する必須事項**、詳細を **必要時に読む詳細・例** にして **読む場面・内容** を入力する。
+案内だけなら、対象の旧登録と置換する新登録を示す。ダッシュボードでは **設定 → 移行ルール** に絶対パスを入力し、Agentを **毎回適用する必須事項**、詳細を **必要時に読む詳細・例** にして **読む場面・内容** を入力する。
 
 - **登録済みルールの見直し**: [確認と反映の手順](references/loading-policy.md#4-反映し設定と本文を照合する) の `rule_review.py apply` を使う。`start` が作った `config.before.toml` と `loading-before.json` を再利用し、バックアップや変更前の棚卸しをもう一度作らない。分割が必要だった場合も、この経路を使う。
 - **まだ登録していない原文から新規登録する場合だけ**: [新規登録の手順](references/register-new.md) を読み、対象を照合してバックアップ後に反映する。

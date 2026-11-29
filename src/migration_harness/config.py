@@ -109,11 +109,11 @@ def _draft_import_commands(unit: dict[str, Any], targets: list[Path], root: Path
     return commands
 
 
-def _file_path(value: Any, root: Path, scope: str, *, inside: bool = False) -> str:
+def _file_path(value: Any, root: Path, scope: str, *, inside: bool = False, base: Path | None = None) -> str:
     """入力は外部ファイルも許可し、編集対象は元リポジトリ内の相対パスにそろえる。"""
     if not isinstance(value, str) or not value.strip() or "\0" in value or not Path(value).parts:
         raise ValueError(f"{scope}: specify a file path")
-    path = (root / Path(value).expanduser()).resolve()
+    path = ((base or root) / Path(value).expanduser()).resolve()
     if path == root:
         raise ValueError(f"{scope}: specify a file, not the application repository root")
     if path.is_relative_to(root):
@@ -141,7 +141,7 @@ def load_config(path: Path) -> dict[str, Any]:
     project_settings = _project_settings(project, config_path)
     root = Path(project_settings["project_root"])
     execution = _execution_settings(raw, root)
-    units = _normalize_units(raw, project, root)
+    units = _normalize_units(raw, project, root, Path(project_settings["rule_root"]))
     execution["diff_viewer_anchor_reference"] = [
         _config_relative_path(config_path, reference) for reference in execution["diff_viewer_anchor_reference"]
     ]
@@ -162,6 +162,18 @@ def resolve_project_root(project: Any, config_path: Path) -> Path:
     root = _config_relative_path(config_path, root_value)
     if not root.is_dir() or not (root / ".git").exists():
         raise ValueError(f"project root must be an existing Git worktree: {root}")
+    return root
+
+
+def resolve_rule_root(project: dict, config_path: Path, project_root: Path) -> Path:
+    value = project.get("rule_root", "")
+    if not isinstance(value, str) or "\0" in value:
+        raise ValueError("ルールフォルダー（[project].rule_root）はフォルダーのパスを指定してください。")
+    if not value.strip():
+        return project_root
+    root = _config_relative_path(config_path, value)
+    if root.exists() and not root.is_dir():
+        raise ValueError(f"ルールフォルダーに通常ファイルが指定されています: {root}")
     return root
 
 
@@ -186,6 +198,7 @@ def _project_settings(project: Any, config_path: Path) -> dict[str, Any]:
         raise ValueError("[project].max_context_chars must be an integer of at least 1000")
     return {
         "project_root": str(root),
+        "rule_root": str(resolve_rule_root(project, config_path, root)),
         "base_ref": base_ref,
         "worktree_root": str(worktree_root),
         "run_root": str(run_root),
@@ -341,7 +354,7 @@ def validate_unit_material_locations(unit: Mapping[str, Any]) -> None:
             raise ValueError("共通の参考実装は [[project.references]] に移し、role は残して shared を外してください。")
 
 
-def _normalize_units(raw: dict, project: dict, root: Path) -> list[dict[str, Any]]:
+def _normalize_units(raw: dict, project: dict, root: Path, rule_root: Path) -> list[dict[str, Any]]:
     units = raw.get("units")
     if not isinstance(units, list) or not units:
         raise ValueError("at least one [[units]] entry is required")
@@ -357,7 +370,7 @@ def _normalize_units(raw: dict, project: dict, root: Path) -> list[dict[str, Any
         raise ValueError("[[project.migration_rules]] must list rule files")
     common_rules = []
     for item in project_rules:
-        rule = _normalize_input(item, "project migration rules", root=root, project_rule=True)
+        rule = _normalize_input(item, "project migration rules", root=root, path_base=rule_root, project_rule=True)
         if rule not in common_rules:
             common_rules.append(rule)
     project_references = project.get("references", [])
@@ -424,11 +437,12 @@ def _normalize_unit(unit, root, project_context, common_inputs):
 
 
 def _normalize_input(
-    item: Any, scope: str, *, root: Path, project_rule: bool = False, project_reference: bool = False,
+    item: Any, scope: str, *, root: Path, path_base: Path | None = None,
+    project_rule: bool = False, project_reference: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise ValueError(f"{scope}: each [[units.inputs]] entry must be a table")
-    item_path = _file_path(item.get("path"), root, scope)
+    item_path = _file_path(item.get("path"), root, scope, base=path_base)
     role = "migration_rules" if project_rule else item.get("role")
     encoding = _input_encoding(item.get("encoding", "auto"), f"{scope}: input encoding")
     symbol = item.get("symbol")
