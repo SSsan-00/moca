@@ -45,6 +45,7 @@ export function instrument(light) {
     const arrival = observed.arrival.get(message);
     const row = event = {received: arrival?.received, handlerStart: performance.now(), id: Number(message.lastEventId)};
     const previousRevision = dashboardRevision;
+    const before = snapshot;
     try {
       if (!light) {
         let comparisons = 0;
@@ -63,8 +64,12 @@ export function instrument(light) {
       row.run = snapshot.run_id;
       row.operation = snapshot.operation_id;
       row.sequence = snapshot.activity?.sequence;
-      row.kind = ("render" in row ? "state" : null) || snapshot.activity?.kind || snapshot.status;
       const usage = snapshot.token_usage?.[0];
+      const beforeUsage = before.token_usage?.[0];
+      row.kind = Boolean(before.stop_requested) !== Boolean(snapshot.stop_requested) ? "stop"
+        : before.current_capsule !== snapshot.current_capsule ? "capsule"
+        : usage?.input !== beforeUsage?.input || usage?.output !== beforeUsage?.output ? "usage"
+        : ("render" in row ? "state" : null) || snapshot.activity?.kind || snapshot.status;
       if (usage && (document.querySelector("#run-token-counts").hidden
           || document.querySelector("#run-token-input").textContent !== usage.input.toLocaleString("ja-JP")
           || document.querySelector("#run-token-output").textContent !== usage.output.toLocaleString("ja-JP"))) {

@@ -32,12 +32,15 @@ class LatencyInputs(unittest.TestCase):
                 for i in [1, 2]]
         sample = {"offsetLow": -4, "offsetHigh": 5, "receive": 12, "send": 3}
         page = {"userAgent": "fixture", "options": {"profileId": "id"}, "clockBefore": [sample], "clockAfter": [sample],
-                "trials": [{"events": rows, "requestStart": 0, "httpEnd": 25, "frame": 40, "cdpRoundTrip": 52, "missing": 0}]}
+                "trials": [{"events": rows, "requestStart": 0, "httpEnd": 25, "frame": 40, "cdpRoundTrip": 52, "missing": 0,
+                            "trace": {"Paint": {"count": 2, "ms": 1.2, "maxMs": .9, "withStack": 0}}}]}
         write = lambda i: {"run": "r", "revision": i, "startNs": 15_000_000, "durationNs": 1_000_000}
         server = {"profileId": "id", "stages": {},
                   "records": {"events": [{"run": "r", "operation": "op", "revision": i} for i in [1, 2]],
                               "writes": [write(1), write(2), write(2)]}}
-        timing = summarize(page, server)["socketWriteEndToBrowserStartMs"]
+        result = summarize(page, server)
+        self.assertEqual(result["tracedPerTrial"]["Paint"]["ms"]["p50"], 1.2)
+        timing = result["socketWriteEndToBrowserStartMs"]
         self.assertEqual((timing["lower"]["p50"], timing["upper"]["p50"], timing["ambiguousReplayWrites"]), (0, 9, 1))
         self.assertNotIn("p95", stats(range(19)))
         self.assertNotIn("p99", stats(range(99)))

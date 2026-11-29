@@ -36,6 +36,12 @@ def summarize(page, server=None):
     }
     for kind in sorted({e["kind"] for e in events}):
         result.setdefault("handlerMsByKind", {})[kind] = stats(e["domEnd"] - e["handlerStart"] for e in events if e["kind"] == kind)
+    traces = [t["trace"] for t in trials if "trace" in t]
+    if traces:
+        result["tracedPerTrial"] = {
+            name: {key: stats(t.get(name, {}).get(key, 0) for t in traces) for key in ("count", "ms", "maxMs", "withStack")}
+            for name in sorted({name for t in traces for name in t})
+        }
     if server:
         if server["profileId"] != page["options"]["profileId"]:
             raise ValueError("browser and server artifacts are from different invocations")

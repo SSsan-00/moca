@@ -18,14 +18,14 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: ${{ inputs.expanded && 25 || 12 }}
     env:
       POWERSHELL_TELEMETRY_OPTOUT: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       GCM_TELEMETRY_DISABLED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
-      MOCA_EXPANDED: "true"
+      MOCA_EXPANDED: ${{ inputs.expanded || false }}
     steps:
       - uses: actions/checkout@v4
         with:
