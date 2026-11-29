@@ -25,7 +25,7 @@ from ..runs.worktree_targets import (
     EDIT_BYTES, finish_pending_targets, read_target, review_target_hash, save_target_edit,
     target_newline, worktree_source_lock,
 )
-from .diagnostic_log import remember_diagnostic, review_log
+from .diagnostic_log import remember_diagnostic, review_log_tail
 from .repairs import repair_stalled
 from .roslyn_evidence import roslyn_diagnostic_lines
 from .verification_files import checker_provenance
@@ -142,10 +142,10 @@ def build_failure_review(config: dict[str, Any], run_id: str, target: str | None
         return {"review_kind": "roslyn_preflight", "errors": roslyn_diagnostic_lines(preflight),
                 "log": diffs, "truncated": any(item.get("diff_truncated") for item in attempts),
                 "preferred_target": preferred, "targets": names}
-    log, truncated = review_log(run_path, "build.log")
+    tail = review_log_tail(run_path, "build.log")
     errors = []
     preferred_target = None
-    for error in _build_error_lines(log):
+    for error in _build_error_lines(tail.complete_lines):
         match = _BUILD_DIAGNOSTIC.fullmatch(error)
         if match:
             path = (worktree / match["path"]).resolve()
@@ -157,7 +157,8 @@ def build_failure_review(config: dict[str, Any], run_id: str, target: str | None
                 error = f"{relative.as_posix()}({match['location']}): {match['code']}: {message}"
         errors.append(error)
     return {
-        "errors": list(dict.fromkeys(errors))[:30], "log": log, "truncated": truncated, "preferred_target": preferred_target,
+        "errors": list(dict.fromkeys(errors))[:30], "log": tail.review_text, "truncated": tail.truncated,
+        "preferred_target": preferred_target,
         "targets": [target.as_posix() for target in targets],
     }
 
@@ -181,8 +182,11 @@ def respond_to_build_failure(
         return
     preflight = record.get("roslyn_preflight", {})
     is_preflight = preflight.get("status") in {"blocked", "cancelled"} and record.get("build_exit_code") is None
-    log = "" if is_preflight else review_log(run_path, "build.log")[0]
-    errors = roslyn_diagnostic_lines(preflight) if is_preflight else _build_error_lines(log)
+    if is_preflight:
+        log, errors = "", roslyn_diagnostic_lines(preflight)
+    else:
+        tail = review_log_tail(run_path, "build.log")
+        log, errors = tail.review_text, _build_error_lines(tail.complete_lines)
     diagnostic = ("\n".join(errors) or log)[-8_000:]
     findings = f"{record.get('error', '')}\n{diagnostic}".strip() or "The last build failed."
     history = record.setdefault("repair_history", [])
