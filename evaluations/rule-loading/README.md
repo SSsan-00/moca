@@ -1,6 +1,8 @@
 # ルール読み込みの比較
 
-Windowsで同梱入力の可逆性と実Junieの使用量を別々に調べた結果は[タスク入力の形式比較](task-input-formats.md)を参照。
+カプセル間で繰り返すデータ抽出を移譲できるかは[PHPリテラル列の移譲比較](offload-literals.md)を参照。
+
+Windowsで同梱入力の可逆性と実Junieの使用量を別々に調べた結果は[タスク入力の形式比較](task-input-formats.md)を参照。 形式を固定した[参照指示の実Junie比較](../rule-evidence/task-wording.md)も参照。
 
 事前確認の高速化と、移行先名のない詳細ルールの適用確認は[2026-11-17の比較](detail-review.md)を参照。
 同じ14ルールを2万行PHPへ適用した続きの検証は[大量ルールと2万行PHP](large-php.md)を参照。

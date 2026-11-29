@@ -7,12 +7,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.support.fixtures import HarnessCase
+from tests.support.fixtures import HarnessCase, SavedRunFixture
 from migration_harness import workflow
 from migration_harness.junie import junie_cli
+from migration_harness.verification import repairs
 
 from migration_harness.context.capsules import prepare_context
-from migration_harness.context.context_handoff import context_handoff, handoff_prompt, record_handoff
+from migration_harness.context.context_handoff import (
+    context_handoff, handoff_prompt, record_handoff, repair_memo_scope, save_junie_memo, unresolved_junie_memos,
+)
 
 
 class ContextHandoffTests(unittest.TestCase):
@@ -393,6 +396,137 @@ class ContextHandoffTests(unittest.TestCase):
         prompt = handoff_prompt(self.run, self.root, self.targets, record, through=1)
         self.assertNotIn("no further review", prompt)
         self.assertIn("verify the failure path", prompt)
+
+
+    def test_repair_decision_cannot_hide_generic_or_other_scope_pending_notes(self):
+        record = {"target_hashes": {"Demo.cs": hashlib.sha256(self.target.read_bytes()).hexdigest()}}
+        draft = self.root / "memo.json"
+        first = repair_memo_scope("checker_repair", "diagnosis 1", self.targets, "", None, raw=False)
+        second = repair_memo_scope("checker_repair", "diagnosis 2", self.targets, "", None, raw=False)
+
+        def add(kind, note, *, phase, scope=None, supersedes=None):
+            draft.write_text(json.dumps([{
+                "kind": kind, "note": note, "source_id": "php-0001",
+                "start_line": 2, "end_line": 2, "supersedes": supersedes,
+            }]), encoding="utf-8")
+            save_junie_memo(draft, self.run, record, phase=phase, repair_scope=scope)
+            return record["junie_memos"][-1]["id"]
+
+        generic = add("pending", "check original rounding", phase="migration")
+        legacy = add("pending", "older repair without scope", phase="checker_repair")
+        original = add("pending", "diagnosis one pending", phase="checker_repair", scope=first)
+        add("decision", "decision belonging to diagnosis two", phase="checker_repair", scope=second, supersedes=original)
+        add("decision", "check generic separately", phase="checker_repair", scope=second, supersedes=generic)
+        prompt = handoff_prompt(self.run, self.root, self.targets, record, repair_scope=second)
+        self.assertIn("check original rounding", prompt)
+        self.assertIn("decision belonging to diagnosis two", prompt)
+        self.assertNotIn("diagnosis one pending", prompt)
+        self.assertNotIn("older repair without scope", prompt)
+        self.assertIn(original, prompt)
+        self.assertIn(legacy, prompt)
+        without_diagnosis = handoff_prompt(self.run, self.root, self.targets, record)
+        self.assertNotIn("decision belonging to diagnosis two", without_diagnosis)
+        self.assertEqual({generic: "current", original: "needs_review", legacy: "needs_review"},
+                         {row["id"]: row["state"] for row in unresolved_junie_memos(
+                             self.run, self.root, self.targets, record)})
+
+        add("decision", "same-diagnosis resolution", phase="checker_repair", scope=first, supersedes=original)
+        matching = handoff_prompt(self.run, self.root, self.targets, record, repair_scope=first)
+        self.assertIn("same-diagnosis resolution", matching)
+        self.assertNotIn(original, matching)
+        elsewhere = handoff_prompt(self.run, self.root, self.targets, record, repair_scope=second)
+        self.assertNotIn("same-diagnosis resolution", elsewhere)
+        self.assertNotIn(original, elsewhere)
+        self.assertEqual({generic: "current", legacy: "needs_review"},
+                         {row["id"]: row["state"] for row in unresolved_junie_memos(
+                             self.run, self.root, self.targets, record)})
+        self.target.write_text("class Demo { bool Changed = true; }", encoding="utf-8")
+        changed = handoff_prompt(self.run, self.root, self.targets, record, repair_scope=second)
+        self.assertIn(original, changed)
+        self.assertNotIn("same-diagnosis resolution", changed)
+
+
+class RepairMemoLifecycleTests(SavedRunFixture):
+    def test_repair_scope_survives_restart_and_rejects_new_diagnostics_on_identical_targets(self):
+        record = self.record()
+        record["repair_history"] = []
+        targets = (Path(self.target.name),)
+        agent = self.run_path / "agent-workspace"
+        agent.mkdir()
+        old_note = "Review old rounding diagnostic before editing."
+        good_sibling = "Keep independently verified pending diagnostic."
+        other_note = "Review target only after the new diagnostic."
+        old_input = "Example.cs:1 original diagnosis"
+        new_input = "Example.cs:1 replacement diagnosis"
+        details = {"kind": "build"}
+        prompts = []
+        diagnostic_names = []
+
+        def junie(command, completion, token, agent_targets, **kwargs):
+            prompts.append(command[-1])
+            findings = f"checker-findings-{token}.txt"
+            diagnostic_names.append(findings)
+            if len(prompts) == 1:
+                (agent / f"handoff-{token}.json").write_text(json.dumps([{
+                    "kind": "pending", "note": note, "source_id": "php-0001", "start_line": 1, "end_line": 1,
+                } for note in (old_note, good_sibling)]), encoding="utf-8")
+                raise KeyboardInterrupt()
+            if len(prompts) <= 5:
+                raise junie_cli.JunieConnectionError("fixture connection stopped before changes")
+            (agent / f"handoff-{token}.json").write_text(json.dumps([{
+                "kind": "pending", "note": other_note, "source_id": "php-0001", "start_line": 1, "end_line": 1,
+            }]), encoding="utf-8")
+            agent_targets[0].write_text("class Fixed {}\n", encoding="utf-8")
+            completion.write_text(token, encoding="utf-8")
+            return 0
+
+        def run(findings, record, details):
+            repairs.attempt_repair(self.config, targets, targets, self.worktree, self.run_path, findings, record, details)
+
+        with (patch.object(junie_cli, "require_interactive_cli"),
+              patch.object(junie_cli, "run_interactive", side_effect=junie), redirect_stdout(io.StringIO())):
+            with self.assertRaises(KeyboardInterrupt):
+                run(old_input, record, details)
+            self.save_record(record)
+            stopped = self.record()
+            draft = stopped["repair_pending"]["draft"]
+            self.assertEqual(2, len(draft["junie_memos"]))
+            self.assertEqual(64, len(draft["junie_memos"][0]["repair_context_sha256"]))
+            self.assertEqual(record["target_hashes"], draft["targets"])
+
+            with self.assertRaises(junie_cli.JunieConnectionError):
+                run(old_input, self.record(), details)
+            self.assertNotEqual(diagnostic_names[0], diagnostic_names[1])
+            self.assertIn(old_note, prompts[1])
+
+            with self.assertRaises(junie_cli.JunieConnectionError):
+                run(new_input, self.record(), details)
+            self.assertNotIn(old_note, prompts[2])
+            self.assertNotIn(good_sibling, prompts[2])
+            self.assertIn("did not match this checkpoint", prompts[2])
+            self.assertEqual(record["target_hashes"], self.record()["target_hashes"])
+
+            damaged = self.record()
+            damaged["repair_pending"]["draft"]["junie_memos"][0]["repair_context_sha256"] = "bad"
+            with self.assertRaises(junie_cli.JunieConnectionError):
+                run(old_input, damaged, details)
+            self.assertNotIn(old_note, prompts[3])
+            self.assertIn(good_sibling, prompts[3])
+
+            with self.assertRaises(junie_cli.JunieConnectionError):
+                run(old_input, self.record(), {**details, "instruction": "Prefer newer human-reviewed evidence."})
+            self.assertNotIn(good_sibling, prompts[-1])
+
+            corrected = self.record()
+            run(new_input, corrected, details)
+        self.assertIn("class Fixed", self.target.read_text(encoding="utf-8-sig"))
+        reopened = self.record()
+        self.assertNotIn("repair_pending", reopened)
+        self.assertEqual(other_note, reopened["junie_memos"][-1]["note"])
+        self.assertEqual(reopened["target_hashes"], reopened["junie_memos"][-1]["target_hashes"])
+        self.assertNotIn(other_note, handoff_prompt(self.run_path, self.worktree, targets, reopened))
+        self.assertIn(other_note, handoff_prompt(self.run_path, self.worktree, targets, reopened,
+                                                repair_scope=reopened["junie_memos"][-1]["repair_context_sha256"]))
 
 
 class JunieMemoLifecycleTests(HarnessCase):

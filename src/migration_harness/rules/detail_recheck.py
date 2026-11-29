@@ -48,8 +48,10 @@ def detail_recheck_prompt(plan):
         "shared and mandatory material. A missing keyword, target name, isolated description, or language difference "
         "is not evidence against applicability. Apply a detail only when supported by the current evidence. "
         "For a plausible material conflict or an unresolved condition that could change the edit, ask the operator "
-        "rather than guessing or silently ignoring it. An operator_excluded entry has no body and stays excluded; "
-        "ask before proceeding if it appears to conflict with the requested change. Do not reinterpret the initial "
+        "rather than guessing or silently ignoring it. An operator_excluded entry has no body and stays excluded. "
+        "Ask about an exclusion only if a concrete current requirement cannot be met without that excluded rule, "
+        "and name the specific evidence for the conflict. An excluded entry sharing the same topic is not a conflict; "
+        "continue with the supported rule in that case. Do not reinterpret the initial "
         "selection or modify the saved index or documents. "
     )
 
