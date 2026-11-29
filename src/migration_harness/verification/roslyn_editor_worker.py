@@ -21,6 +21,7 @@ class _Process:
         )
         self.requests = SimpleQueue()
         self.count = 0
+        self.retiring = False
         self.thread = threading.Thread(target=self._exchange, daemon=True)
         try:
             self.thread.start()
@@ -54,6 +55,7 @@ class _Process:
         return answer
 
     def close(self):
+        self.retiring = True
         self.requests.put(None)
         if self.process.poll() is None:
             self.process.kill()
@@ -76,8 +78,8 @@ class EditorSemanticWorker:
             self._idle.cancel()
             self._idle = None
         if self._helper is not None:
-            helper, self._helper = self._helper, None
-            helper.close()
+            self._helper.close()
+            self._helper = None
 
     def _expire(self, timer):
         with self._lock:
@@ -101,7 +103,8 @@ class EditorSemanticWorker:
                 self._idle.cancel()
                 self._idle = None
             if self._helper is not None and (
-                    self._helper.command != tuple(command) or self._helper.process.poll() is not None):
+                    self._helper.retiring or self._helper.command != tuple(command)
+                    or self._helper.process.poll() is not None):
                 self._retire_locked()
             if self._helper is None:
                 self._helper = _Process(command, environment)
@@ -120,7 +123,7 @@ class EditorSemanticWorker:
             with self._lock:
                 self._active = False
                 if self._helper is helper:
-                    if not keep:
+                    if not keep or helper.retiring:
                         self._retire_locked()
                     else:
                         timer = threading.Timer(_IDLE_SECONDS, lambda: self._expire(timer))

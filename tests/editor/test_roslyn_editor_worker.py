@@ -60,6 +60,35 @@ class EditorSemanticWorkerTests(unittest.TestCase):
                 self.assertIsNone(self.pool._helper)
                 self.assertEqual(self.run_worker(b"new").stdout.split(b":", 1)[1], b"new\n")
 
+    def test_unconfirmed_termination_keeps_ownership_until_a_retry(self):
+        for operation in ("discard", "close"):
+            with self.subTest(operation=operation):
+                pool = worker.EditorSemanticWorker()
+                self.addCleanup(pool.close)
+                pool.run(self.command, b"first", 4, environment=os.environ.copy())
+                helper = pool._helper
+                self.addCleanup(helper.close)
+                timeout = subprocess.TimeoutExpired(self.command, 2)
+                with patch.object(helper.process, "kill"), patch.object(helper.process, "wait", side_effect=timeout):
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        getattr(pool, operation)()
+                    self.assertIs(pool._helper, helper)
+                    with patch.object(worker, "_Process", side_effect=AssertionError("replacement started")), \
+                            patch.object(helper, "submit", side_effect=AssertionError("retired helper reused")):
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            if operation == "close":
+                                pool.close()
+                            else:
+                                pool.run(self.command, b"retry", 4, environment=os.environ.copy())
+                if operation == "close":
+                    pool.close()
+                    with self.assertRaises(OSError):
+                        pool.run(self.command, b"closed", 4, environment=os.environ.copy())
+                else:
+                    self.assertEqual(pool.run(self.command, b"next", 4, environment=os.environ.copy()).returncode, 0)
+                    self.assertIsNot(pool._helper, helper)
+                self.assertIsNotNone(helper.process.poll())
+
     def test_idle_expiry_and_explicit_close_leave_no_running_helper(self):
         with patch.object(worker, "_IDLE_SECONDS", 0.1):
             self.assertFalse(self.run_worker(b"idle").returncode)
