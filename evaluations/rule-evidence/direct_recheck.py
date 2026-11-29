@@ -91,10 +91,10 @@ def test_judge():
                 'text ?? "original"', 'text is null ? "X_MR41" : Api.Escape(text)'),
         }
 
-        def check(mode, expected):
+        def check(mode, expected, *, unknown=False):
             result = subprocess.run(["dotnet", str(JUDGE), mode, str(directory)], capture_output=True, text=True, check=False)
             actual = {line.split()[0] for line in result.stdout.splitlines() if line.strip()}
-            if actual != expected or result.returncode != bool(expected):
+            if actual != expected or result.returncode != (2 if unknown else int(bool(expected))):
                 raise AssertionError((expected, result.returncode, result.stdout, result.stderr))
 
         for name, text in good.items():
@@ -108,6 +108,20 @@ def test_judge():
         ):
             (directory / file).write_text(good[file].replace(before, after), encoding="utf-8")
             check("dry", {code})
+            (directory / file).write_text(good[file], encoding="utf-8")
+        for file, before, after, codes, unknown in (
+            ("Example.cs", 'Api.Dry("P_WV8", value)', 'Api.Dry(value: value, name: "P_WV8")', set(), False),
+            ("Policy.cs", '=> text is null ? "X_MR41" : Api.Escape(text);',
+             '{ if (text is null) { return "X_MR41"; } return Api.Escape(text); }', set(), False),
+            ("Policy.cs", '=> text is null ? "X_MR41" : Api.Escape(text);',
+             '{ if (null == text) return "X_MR41"; return Api.Escape(text); }', set(), False),
+            ("Example.cs", 'Api.Dry("P_WV8", value)', 'Api.Dry(value: "P_WV8", name: value!)', {"E042"}, False),
+            ("Policy.cs", 'text is null ? "X_MR41" : Api.Escape(text)', 'Api.Escape(text)', {"E043"}, False),
+            ("Policy.cs", '=> text is null ? "X_MR41" : Api.Escape(text);',
+             '{ var copy = text; return copy is null ? "X_MR41" : Api.Escape(copy); }', {"Q901"}, True),
+        ):
+            (directory / file).write_text(good[file].replace(before, after), encoding="utf-8")
+            check("dry", codes, unknown=unknown)
             (directory / file).write_text(good[file], encoding="utf-8")
         seed_files(directory, "live")
         check("live", set())
@@ -123,7 +137,7 @@ def test_judge():
                     patch_body.replace("*** End Patch", "*** Add File: Extra.txt\n+extra\n*** End Patch"),
                     patch_body.replace('"question"', '"unrelated"')):
             assert report_permission({**request, "detail": "synthetic\n\n" + json.dumps({"patch": bad})}, report) is None
-    print("six static checker positive and negative-control cases passed", flush=True)
+    print("12 static checker qualification cases passed (equivalent, violation, and unknown)", flush=True)
 
 
 def prepare(case):
