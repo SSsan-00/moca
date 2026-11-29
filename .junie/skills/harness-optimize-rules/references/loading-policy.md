@@ -6,9 +6,9 @@
 
 既存TOMLの `[[project.migration_rules]]` を読み、登録位置・解決後のパス・現在の `usage`・`description`・文字コードを記録する。`usage` 省略時は **required**。`[project].root` と `rule_root` の相対パスはTOMLの場所が基準。ルールの相対パスは `rule_root` を基準とし、空欄・省略時はTOMLの場所を使う。絶対パスも受け付ける。
 
-旧形式の `[[units.inputs]]` にある `role = "migration_rules"` は設定エラーになる。共通ルールの現行形式は `[[project.migration_rules]]`。旧設定を見つけた場合は報告し、設定の変更まで依頼されていればルールを現行位置へ移して `role` と `shared` を外す。パスは現行の解決先に合わせ、既存の共通登録と重複させない。PHPや参考実装など別roleは変更しない。
+旧形式の `[[units.inputs]]` にある `role = "migration_rules"` は設定エラーになる。共通ルールの現行形式は `[[project.migration_rules]]`。`rule_review.py start` は設定を読み込めないため、確認用のPACKを作れない。旧登録の箇所を報告し、利用者に手動で現行位置へ移して `role` と `shared` を外すよう案内する。移動時はルールファイルの参照先を維持し、既存の共通登録と重複させない。設定が読み込める状態になってから、新しいPACKで確認を始める。
 
-既存設定の確認はハーネスにインストール済みのPythonで次の順に行う。過去の記録がある場合は新しいPACKを使う。**全ページの確認が通るまで分類・分割の計画や設定案を作らない。使用中のTOMLはヘルパーの `apply` だけで更新する。**
+既存設定の確認はハーネスにインストール済みのPythonで次の順に行う。過去の記録がある場合は新しいPACKを使う。**全ページの確認が通るまで分類・分割の計画や設定案を作らない。確認開始後のルール最適化は、ヘルパーの `apply` だけでTOMLに反映する。**
 
 ```text
 python tools/rule_review.py start rule-workspace/LegacyApp harness.local.toml
