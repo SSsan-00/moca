@@ -542,15 +542,18 @@ class RuleMaterialsTests(HarnessCase):
         (self.project / "source.php").write_text("<?php echo 1;", encoding="utf-8")
         (self.project / "Page.cs").write_text("class Page {}", encoding="utf-8")
         marker = "Keep the final Page.cs exception."
+        late_rule = "On checker P01 follow the fixed output format; retain the trailing exception."
         (self.project / "rules.md").write_text("Formatting instructions.\n" * 10 + marker, encoding="utf-8")
+        (self.project / "late.md").write_text(late_rule, encoding="utf-8")
         self.commit_project()
         config = self.config()
         config.update(checker_command=["fixture-checker"], max_repair_attempts=1)
-        config["units"][0]["inputs"].append({
-            "path": "rules.md", "role": "migration_rules", "encoding": "utf-8", "usage": "reference",
-            "description": "Formatting", "start_line": 1, "end_line": None, "shared": True,
-        })
-        name = "rule-0001.txt"
+        for path, description in (("rules.md", "Formatting"), ("late.md", "Fix P01 diagnostic")):
+            config["units"][0]["inputs"].append({
+                "path": path, "role": "migration_rules", "encoding": "utf-8", "usage": "reference",
+                "description": description, "start_line": 1, "end_line": None, "shared": True,
+            })
+        name, late_name = "rule-0001.txt", "rule-0002.txt"
         received = []
         run_process = execution.run_process
 
@@ -568,9 +571,9 @@ class RuleMaterialsTests(HarnessCase):
         def junie(command, completion, token, targets, **kwargs):
             if accept := kwargs.get("accept_result"):
                 received.append("review")
-                accept(json.dumps({"review_token": token, "decisions": {name: {
+                accept(json.dumps({"review_token": token, "decisions": {rule: {
                     "applies": False, "reason": "A start-of-run assessment did not identify a condition.",
-                }}}))
+                } for rule in (name, late_name)}}))
                 return 0
             agent = completion.parent
             folder = agent / ".migration-materials"
@@ -579,22 +582,31 @@ class RuleMaterialsTests(HarnessCase):
             text = Path(command[command.index("--ide-guidelines") + 1]).read_text(encoding="utf-8")
             self.assertIn(marker, text)
             self.assertIn(f"(.migration-materials/{name})", text)
+            self.assertNotIn(late_rule, text)
+            recheck = folder / "detail-recheck"
+            self.assertFalse((folder / late_name).exists())
             record = json.loads((agent.parent / "run.json").read_bytes())
             self.assertEqual([(rule["file"], rule["selection"]) for rule in record["supplied_rules"]],
                              [(name, "target_match")])
             target, = targets
             if received == ["review"]:
+                self.assertFalse(recheck.exists())
                 received.append("run")
                 target.write_text("class Partial {}", encoding="utf-8")
                 junie_cli.session_closed_observer.get()()
                 raise KeyboardInterrupt
             if received == ["review", "run"]:
+                self.assertFalse(recheck.exists())
                 received.append("resume")
                 self.assertEqual(target.read_text(encoding="utf-8"), "class Partial {}")
                 target.write_text("class Page {}", encoding="utf-8")
             else:
                 received.append("repair")
                 self.assertIn("fix output", text)
+                entry, = json.loads((recheck / "index.json").read_bytes())
+                self.assertEqual(entry["id"], late_name)
+                self.assertEqual((agent / entry["file"]).read_bytes(), saved.with_name(late_name).read_bytes())
+                self.assertIn(late_rule, (recheck / late_name).read_text(encoding="utf-8"))
                 target.write_text("class Repaired {}", encoding="utf-8")
             completion.write_text(token, encoding="ascii")
             return 0
@@ -607,6 +619,7 @@ class RuleMaterialsTests(HarnessCase):
             resumed = workflow.resume_with_junie(config, run_id)
         self.assertEqual(resumed["status"], "checker_succeeded")
         self.assertEqual(received, ["review", "run", "resume", "repair"])
+        self.assertFalse((Path(config["run_root"]) / run_id / "agent-workspace/.migration-materials/detail-recheck").exists())
 
     def test_review_covers_every_detail_and_supplies_selected_body_on_resume(self):
         capsule = self.root / "capsule"
