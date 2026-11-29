@@ -159,7 +159,9 @@ def _repair_target(
     attempt = record["repair_pending"]
     if "restore_from" in attempt:
         raise CheckerRepairBlocked("stopped_draft", "保存した復元計画を通常の再開で反映してください。")
-    reason = "ビルドエラー" if attempt["details"].get("kind") == "build" else "チェッカーの指摘"
+    is_build = attempt["details"].get("kind") == "build"
+    phase = "build_repair" if is_build else "checker_repair"
+    reason = "ビルドエラー" if is_build else "チェッカーの指摘"
     automatic = sum("instruction" not in entry for entry in record.get("repair_history", [])) + 1
     mode = ("追加指示による修正" if attempt["details"].get("instruction")
             else f"自動修正 {automatic}/{config['max_repair_attempts']}回目")
@@ -217,11 +219,12 @@ def _repair_target(
             "The current targets include edits saved by the operator. Preserve them unless the repair requires a change. "
             "If no further edit is needed, still write the completion record. "
         )
+    raw = bool(attempt["details"].get("raw_checker_output"))
     diagnosis = ("The file contains checker output in its original format. Find the migration issue from the output "
                  "and the source and target files. If the output is inconclusive, or the failure is caused by the "
                  "checker or environment, leave the code untouched. "
-                 if attempt["details"].get("raw_checker_output") else "")
-    if attempt["details"].get("kind") != "build":
+                 if raw else "")
+    if not is_build:
         diagnosis += (
             "For Japanese prefixed findings, ファイル identifies the file, 対処 the suggested fix, "
             "内容 the issue, 行番号 the reported line, コード the reported code, and 備考 additional context. "
@@ -252,7 +255,9 @@ def _repair_target(
         f"`{completion_path.name}` as your final file action. Leave the record absent if blocked or incomplete."
     )
     max_steps = record["junie_max_steps"]
-    context, report = operator_edit_context(run_path, agent_root, token, inputs, record.get("operator_question"),
+    question = record.get("operator_question")
+    repair_scope = context_handoff.repair_memo_scope(phase, findings, repair_targets, instruction, question, raw=raw)
+    context, report = operator_edit_context(run_path, agent_root, token, inputs, question,
                                             allow_question=recheck is not None)
     guidelines, supplied = task_guidelines(agent_root, inputs)
     memo, memo_request = junie_memo_request(agent_root, token)
@@ -269,14 +274,16 @@ def _repair_target(
             + ". "
         )
     record["last_context_plan"] = plan
-    handoff = context_handoff.handoff_prompt(run_path, agent_root, targets, record, draft=stopped_draft if resume_draft else None)
+    handoff = context_handoff.handoff_prompt(
+        run_path, agent_root, targets, record, draft=stopped_draft if resume_draft else None,
+        repair_scope=repair_scope,
+    )
     prompt = context + plan_hint + handoff + memo_request + detail_recheck_prompt(recheck) + prompt
     command = junie_cli.build_command(agent_root, prompt + supplied, max_steps, guidelines=guidelines,
                                       **run_model_options(run_path, record, config))
     allowed = {*repair_targets, completion_path.relative_to(agent_root), Path(memo.name)}
     other_files = unlisted_workspace_files(agent_root, allowed)
     try:
-        phase = "build_repair" if attempt["details"].get("kind") == "build" else "checker_repair"
         report_activity(f"Junieが{reason}を修正しています", kind="phase",
                         detail=progress_context + " 修正が終わったら、変更内容を照合して再ビルドします。")
         exit_code = migration_session.run_budgeted_junie(
@@ -303,7 +310,7 @@ def _repair_target(
                     "停止時の下書きを保存できませんでした。再開前に Junie 作業領域を確認してください。",
                 ) from error
             if saved["workspace_unchanged"]:
-                save_junie_memo(memo, run_path, record, phase=phase, draft=saved)
+                save_junie_memo(memo, run_path, record, phase=phase, draft=saved, repair_scope=repair_scope)
             _remember_repair_draft(record, attempt.get("draft"))
             attempt["draft"] = saved
             attempt.pop("selection", None)
@@ -336,7 +343,7 @@ def _repair_target(
         run_path, worktree, agent_root, repair_targets, record, attempt, before,
         allowed, other_files, report, completion_path, token, exit_code, instruction,
     )
-    save_junie_memo(memo, run_path, record, phase=phase)
+    save_junie_memo(memo, run_path, record, phase=phase, repair_scope=repair_scope)
 
 
 def _sync_repair_workspace(run_path, worktree, agent_root, targets, repair_targets, attempt):
