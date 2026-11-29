@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from ..text_merge import merge_bytes
 
 
-def merge_markdown(base: bytes, draft: bytes, current: bytes) -> bytes | None:
+def merge_markdown(base: bytes, draft: bytes, current: bytes, *, directory: Path) -> bytes | None:
     if draft == base or draft == current:
         return current
     if current == base:
@@ -22,11 +22,11 @@ def merge_markdown(base: bytes, draft: bytes, current: bytes) -> bytes | None:
     if len(endings) <= 1:
         newline = next(iter(endings), b"\n")
         texts = [data.replace(b"\r\n", b"\n").replace(b"\r", b"\n") for data in plain]
-        merged = merge_bytes(*texts)
+        merged = merge_bytes(*texts, directory=directory)
         if merged is not None:
             merged = merged.replace(b"\n", newline)
     else:
-        merged = merge_bytes(*plain)
+        merged = merge_bytes(*plain, directory=directory)
     if merged is not None and current.startswith(BOM_UTF8):
         return BOM_UTF8 + merged
     return merged
@@ -77,8 +77,10 @@ class FileUpdate:
             temporary.unlink(missing_ok=True)
 
 
-def commit_files(updates: list[FileUpdate]) -> None:
+def commit_files(draft: Path, updates: list[FileUpdate]) -> None:
     for update in updates:
+        if not update.path.is_relative_to(draft.resolve()):
+            raise ValueError("同期先は下書き内のファイルに限ります。")
         update.verify(update.before)
     written = []
     try:

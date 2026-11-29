@@ -87,7 +87,12 @@ def send_rule_workspace(request, *, action=None, query=None):
         status = 500 if isinstance(exc, OSError) and action and action.get("action") == "edit" else 409
         request.send_body(status, "text/plain; charset=utf-8", format_error(exc).encode())
     else:
-        request.send_body(200, "application/json", json.dumps(value, ensure_ascii=False).encode())
+        status = 200
+        if action and action.get("action") in {"preview", "apply"} and value.get("external_updated"):
+            status = 409
+            notice = "登録元が更新されたため、操作を保留しました。" + value["review_notice"]
+            value = {**value, "review_notice": notice, "error": notice}
+        request.send_body(status, "application/json", json.dumps(value, ensure_ascii=False).encode())
 
 
 def send_settings(request) -> None:

@@ -911,6 +911,41 @@ class ParallelDashboardTests(HarnessCase):
         self.assertNotIn("PROJECT_A_RULE", published)
         self.assertEqual(pinned.read_bytes(), pinned_a)
 
+    def test_external_rule_change_returns_refreshed_draft_in_conflict_response(self):
+        post, get = self.open_http_dashboard()
+        original = self.project / "rule.md"
+        original.write_bytes(b"# First\n")
+        path = Path(self.settings["config_path"])
+        config, version = dashboard_settings.read_settings(path)
+        configured = config + b'\n[[project.migration_rules]]\npath = "rule.md"\n'
+        post("settings", {"content": configured.decode(), "version": version, "revision": self.view.revision})
+        _, draft = post("rule-workspace", {"action": "start"})
+
+        def review(action, **fields):
+            return post("rule-workspace", {"action": action, "id": draft["id"],
+                                           "revision": draft["revision"], **fields})
+
+        _, draft = review("preview")
+        for action, body in (("preview", b"# Second\n"), ("apply", b"# Third\n")):
+            with self.subTest(action=action):
+                original.write_bytes(body)
+                token = draft["preview"]["token"]
+                with self.assertRaises(HTTPError) as response:
+                    review(action, confirmed=True, preview=token)
+                with response.exception as error:
+                    self.assertEqual(error.code, 409)
+                    self.assertEqual(error.headers.get_content_type(), "application/json")
+                    refreshed = json.load(error)
+                current = get(f'rule-workspace?id={draft["id"]}')
+                self.assertEqual({key: refreshed[key] for key in current}, current)
+                self.assertTrue(refreshed["external_updated"])
+                self.assertIn("登録元", refreshed["review_notice"])
+                self.assertNotEqual(refreshed["preview"]["token"], token)
+                self.assertEqual(path.read_bytes(), configured)
+                source = get(f'rule-workspace?id={draft["id"]}&source=rule-0001.md')
+                self.assertEqual(source["text"], body.decode())
+                draft = refreshed
+
     def test_http_selection_editor_and_questions_are_scoped_to_run(self):
         ids = self.manager.submit({"action": "run", "unit_ids": ["unit-0", "unit-1"]})["run_ids"]
         for event in self.started[:2]:

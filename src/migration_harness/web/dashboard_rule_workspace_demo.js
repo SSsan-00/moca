@@ -4,6 +4,7 @@
   const original = "# 注文ステータス\n- 確定済みの注文は取り消せない。\n";
   const addition = "- ただし決済前は、担当者が理由を記録した場合に限り取り消せる。\n";
   let registered = [{source: "orders", name: "orders.md", text: original, usage: "required", description: ""}];
+  let registeredPreview = {name: "orders.md", text: original};
   const drafts = new Map();
   let sequence = 0;
   let pendingTurn;
@@ -62,10 +63,7 @@
   }
 
   window.harnessRuleWorkspaceDemo = (query, action) => {
-    if (!action && query?.registered === "1") {
-      const {name, text} = registered[0];
-      return {registered: {name, text}};
-    }
+    if (!action && query?.registered === "1") return {registered: {...registeredPreview}};
     if (!action && !query?.id) {
       const available = [...drafts.values()].filter(draft => !draft.applied)
         .map(draft => ({id: draft.id, files: draft.files.length}));
@@ -138,24 +136,22 @@
         break;
       case "preview": {
         const baseline = new Map(draft.baseline.map(item => [item.source, item]));
-        const destination = item => "docs/migration/" + item.name;
-        const rules = draft.files.map(item => ({
-          destination: destination(item),
-          usage: item.usage,
-          description: item.description,
-          parts: [{source: item.source, start: 1, end: Math.max(1, item.text.trimEnd().split("\n").length)}],
-        }));
-        const changedSettings = draft.files.filter(item => {
-          const before = baseline.get(item.source);
-          return !before || before.usage !== item.usage || before.description !== item.description;
-        });
-        const toml = item => "[[project.migration_rules]]\npath = " + JSON.stringify(destination(item))
-          + "\nusage = " + JSON.stringify(item.usage);
+        const generated = `.rule-workspace/${draft.id}/published/generated/`;
+        const part = item => ({source: item.source, start: 1, end: Math.max(1, item.text.trimEnd().split("\n").length)});
+        const rules = [{destination: generated + "Agent.md", usage: "required", description: "",
+          parts: draft.files.filter(item => item.usage === "required").map(part)}];
+        for (const [index, item] of draft.files.entries()) {
+          if (item.usage === "reference") rules.push({
+            destination: generated + "details/rule-" + String(index + 1).padStart(4, "0") + ".md",
+            usage: item.usage, description: item.description, parts: [part(item)],
+          });
+        }
+        const toml = rule => "[[project.migration_rules]]\npath = " + JSON.stringify(rule.destination)
+          + "\nusage = " + JSON.stringify(rule.usage) + (rule.description ? "\ndescription = " + JSON.stringify(rule.description) : "");
         draft.preview = {
           token: String(draft.revision),
           text_diff: draft.files.map(item => diffFile(baseline.get(item.source)?.text || "", item.text, item.name)).join(""),
-          toml_diff: changedSettings.map(toml).join("\n\n"),
-          overwrite: draft.files.filter(item => baseline.has(item.source) && baseline.get(item.source).text !== item.text).map(destination),
+          toml_diff: rules.map(toml).join("\n\n"),
           rules,
         };
         break;
@@ -165,6 +161,8 @@
           throw Error("差分を確認してから適用してください。");
         }
         registered = draft.files;
+        registeredPreview = {name: "Agent.md", text: ["# 必須の移行ルール",
+          ...registered.filter(item => item.usage === "required").map(item => item.text)].join("\n\n")};
         draft.applied = true;
         break;
       default:

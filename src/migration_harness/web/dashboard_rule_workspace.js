@@ -66,14 +66,11 @@
     output.replaceChildren(entries);
   }
   function renderApplication(preview) {
-    const overwrite = preview?.overwrite || [];
     const rules = preview?.rules || [];
-    const item = text => Object.assign(document.createElement("li"), {textContent: text});
-    node("overwrite").hidden = !overwrite.length;
-    node("overwrite-list").replaceChildren(...overwrite.map(item));
     node("destinations").hidden = !rules.length;
-    node("destination-list").replaceChildren(...rules.map(rule => item(
-      `${rule.destination}（${rule.usage === "required" ? "毎回適用" : `必要時に読む：${rule.description}`}）`)));
+    node("destination-list").replaceChildren(...rules.map(rule => Object.assign(document.createElement("li"), {
+      textContent: `${rule.destination}（${rule.usage === "required" ? "毎回適用" : `必要時に読む：${rule.description}`}）`,
+    })));
   }
   function renderModel() {
     const selected = draft?.junie_model || "", effort = draft?.junie_effort || "";
@@ -128,6 +125,12 @@
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify(action),
     } : undefined);
+    if (response.status === 409 && ["preview", "apply"].includes(action?.action)
+        && response.headers.get("content-type")?.includes("application/json")) {
+      const result = await response.json();
+      if (result.external_updated && result.id === action.id) return result;
+      throw Object.assign(Error(result.error || "下書きの状態を再確認してください。"), {status: 409});
+    }
     if (!response.ok) throw Object.assign(Error(await response.text()), {status: response.status});
     return response.json();
   };

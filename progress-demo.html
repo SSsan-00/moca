@@ -482,7 +482,7 @@
     .rule-diff-line[data-kind="remove"] { background: #fae8e8; color: #9b3030; }
     :root[data-theme="dark"] .rule-diff-line[data-kind="remove"] { background: #3b2027; color: #ffa9a9; }
     .rule-diff-empty { margin: 0; padding: 10px; color: var(--muted); }
-    #rules-overwrite, #rules-destinations { overflow-wrap: anywhere; }
+    #rules-destinations { overflow-wrap: anywhere; }
     #rules-external-text { max-height: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
     #rules-archive { flex: none; max-height: min(20vh, 12rem); overflow: auto; }
     .rule-workspace-columns > section.junie-chat { display: flex; flex-direction: column; padding: 0; gap: 0; overflow: hidden; }
@@ -1277,8 +1277,8 @@
               <p id="rules-unresolved"></p>
               <button type="button" id="rules-preview">編集を完了して差分を確認</button>
               <div id="rules-review" hidden>
-                <details open><summary>現在のファイルとの差分</summary><div id="rules-text-diff" class="rule-diff"></div></details>
-                <div id="rules-overwrite" hidden><p>適用時に上書きする元ファイル</p><ul id="rules-overwrite-list"></ul></div>
+                <details open><summary>原文と下書きの差分</summary><div id="rules-text-diff" class="rule-diff"></div></details>
+                <p>元のMarkdownを保持し、確認した内容を新しい版として登録します。</p>
                 <details id="rules-destinations" hidden><summary>次のRunで使うファイルと読み方</summary><ul id="rules-destination-list"></ul></details>
                 <button type="button" id="rules-apply">次のRunから適用</button>
               </div>

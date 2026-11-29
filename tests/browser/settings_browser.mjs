@@ -446,7 +446,9 @@ try {
     await click("rules-save-source");
     await wait(field("rules-discard-source") + ".hidden && !" + field("rules-preview") + ".disabled");
     await click("rules-preview");
-    await wait("!" + field("rules-review") + ".hidden && " + field("rules-overwrite-list") + ".textContent.includes('z-first.md')");
+    const generatedPreview = "!" + field("rules-review") + ".hidden && " +
+      field("rules-destination-list") + ".textContent.includes('/published/generated/Agent.md')";
+    await wait(generatedPreview);
     assert.equal(await fs.readFile(path.join(fixtureProject, "z-first.md"), "utf8"), ruleText);
     const outsideRule = "# 先頭のルール\r\n外部エディタで保存した本文\r\n";
     await fs.writeFile(path.join(fixtureProject, "z-first.md"), outsideRule);
@@ -455,21 +457,30 @@ try {
     assert.equal(await evaluate(field("rules-external-text") + ".textContent"), outsideRule);
     assert.equal(await value("rules-text"), updatedRule);
     assert.equal(await fs.readFile(path.join(fixtureProject, "z-first.md"), "utf8"), outsideRule);
+    assert.equal(await fs.readFile(ruleConfigPath, "utf8"), beforeApply);
     const resolvedRule = outsideRule.replaceAll("\r\n", "\n") + "適用後の本文\n";
     await change("rules-text", resolvedRule, "input");
     await click("rules-save-source");
     await wait(field("rules-external") + ".hidden && !" + field("rules-preview") + ".disabled");
     await click("rules-preview");
-    await wait("!" + field("rules-review") + ".hidden && " + field("rules-overwrite-list") + ".textContent.includes('z-first.md')");
+    await wait(generatedPreview);
+    const draftId = await value("rules-drafts");
+    const publishedPath = await evaluate("fetch('rule-workspace?id=" + draftId +
+      "').then(r => r.json()).then(d => d.preview.rules[0].destination)");
+    assert.ok(path.relative(path.dirname(ruleConfigPath), publishedPath).startsWith("runs" + path.sep));
     await click("rules-apply");
-    await wait("!" + registered + ".hidden && " + field("rules-registered-text") + ".textContent.includes('適用後の本文')");
-    assert.equal(await fs.readFile(path.join(fixtureProject, "z-first.md"), "utf8"), resolvedRule.replaceAll("\n", "\r\n"));
+    await wait("!" + registered + ".hidden && " + name + " === 'Agent.md' && " +
+      field("rules-registered-text") + ".textContent.includes('適用後の本文')");
+    assert.equal(await fs.readFile(path.join(fixtureProject, "z-first.md"), "utf8"), outsideRule);
     assert.equal(await fs.readFile(path.join(fixtureProject, "a-second.md"), "utf8"), "# 二番目\n");
-    assert.equal(await fs.readFile(ruleConfigPath, "utf8"), beforeApply);
+    const publishedText = await fs.readFile(publishedPath, "utf8");
+    assert.ok(publishedText.replaceAll("\r\n", "\n").includes(resolvedRule));
+    assert.ok(publishedText.includes("# 二番目"));
+    assert.ok((await fs.readFile(ruleConfigPath, "utf8")).includes(JSON.stringify(publishedPath)));
   } finally {
     await fs.writeFile(ruleConfigPath, baseRuleConfig);
   }
-  console.log("Browser RuleWorkspace: first configured Markdown previews without a draft, external conflicts retain both versions through confirmed writeback");
+  console.log("Browser RuleWorkspace: external conflict resolved into a registered version, original Markdown preserved");
   beginPhase("rule workspace live actions");
   await evaluate("(" + function () {
     const original = window.fetch;
