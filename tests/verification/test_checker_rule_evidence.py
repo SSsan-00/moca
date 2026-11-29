@@ -1,7 +1,9 @@
 import hashlib
+import io
 import json
 import subprocess
 import unittest
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -10,6 +12,7 @@ from tests.support.fixtures import HarnessCase, prepare_fixture
 from migration_harness import workflow
 from migration_harness import execution
 from migration_harness.verification import pipeline as verification_pipeline
+from migration_harness.rules.rule_materials import saved_rule_line_count
 from migration_harness.rules.rule_review import review_rules
 from migration_harness.verification.checker_rule_evidence import MAX_RECEIPT_BYTES, checker_rule_context, parse_rule_receipt
 from migration_harness.verification import verification_files
@@ -52,6 +55,14 @@ class CheckerRuleEvidenceTests(unittest.TestCase):
             with self.subTest(size=len(data)), self.assertRaises(ValueError):
                 parse_rule_receipt(data, "current", self.rules)
 
+    def test_saved_rule_line_count_matches_physical_file_iteration(self):
+        alphabet = ("x", "\r", "\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+        for length in range(4):
+            for characters in product(alphabet, repeat=length):
+                text = "".join(characters)
+                with io.TextIOWrapper(io.BytesIO(text.encode()), encoding="utf-8", newline="") as stream:
+                    self.assertEqual(saved_rule_line_count(text), sum(1 for _ in stream), repr(text))
+
     def test_context_changes_when_a_target_or_reference_revision_changes(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -92,7 +103,7 @@ class CheckerEvidenceVerificationTests(HarnessCase):
         super().setUp()
         for name, content in {
             "source.php": "<?php echo 'fixture';\n", "Page.cs": "class Page {}",
-            "rules.md": "Match the fixture.\n", "check.py": "# checker fixture\n",
+            "rules.md": "Match the fixture.\u2028Keep its original form.\n", "check.py": "# checker fixture\n",
             "expected.json": '{"value":1}\n', "hook.py": "# hook fixture\n",
         }.items():
             (self.project / name).write_text(content, encoding="utf-8")
@@ -147,6 +158,42 @@ class CheckerEvidenceVerificationTests(HarnessCase):
         self.assertEqual(row["verification_state"], "human_review_needed")
         self.assertIsNone(row["independent_verification"])
         self.assertEqual(self.saved()["checker_rule_evidence"]["results"][row["file"]]["kind"], "passed")
+
+    def test_checker_and_operator_evidence_use_saved_physical_lines(self):
+        row, = self.report()["rules"]
+        snapshot = self.record_path.parent / row["snapshot"]
+        with snapshot.open(encoding="utf-8", newline="") as stream:
+            last_line = sum(1 for _ in stream)
+        self.assertEqual(row["saved_file_lines"], last_line)
+        scope = checker_rule_context(self.record_path.parent, self.worktree, self.saved())
+        self.assertEqual(scope["rules"][row["file"]]["saved_file_lines"], last_line)
+
+        def record_pass(start, end):
+            return review_rules(self.settings, self.run["run_id"], rule=row["file"], kind="passed",
+                                version=self.report()["version"], start=start, end=end,
+                                reason="checked fixture", reference="fixture check")
+
+        self.assertEqual(record_pass(last_line, last_line)["rules"][0]["verification_state"], "passed")
+        unchanged = self.record_path.read_bytes()
+        with self.assertRaises(ValueError):
+            record_pass(last_line + 1, last_line + 1)
+        self.assertEqual(self.record_path.read_bytes(), unchanged)
+
+        self.verify_checker()
+        saved = self.saved()
+        previous = saved["rule_review_history"][-1]
+        saved["rule_review_history"].append({**previous, "end_line": last_line + 1})
+        old_scope = saved["checker_rule_evidence"]["scope"]["rules"][row["file"]]
+        old_scope["saved_file_lines"] = last_line + 1
+        saved["checker_rule_evidence"]["results"][row["file"]]["end_line"] = last_line + 1
+        self.record_path.write_text(json.dumps(saved), encoding="utf-8")
+        unchanged = self.record_path.read_bytes()
+        report, = self.report()["rules"]
+        self.assertEqual(report["verification_state"], "human_review_needed")
+        self.assertIsNone(report["independent_verification"])
+        self.assertEqual(report["history"], saved["rule_review_history"])
+        self.assertEqual(self.record_path.read_bytes(), unchanged)
+        self.assertEqual(record_pass(1, last_line)["rules"][0]["verification_state"], "passed")
 
     def test_checker_and_hook_settings_and_input_files_invalidate_only_automatic_evidence(self):
         self.verify_checker()

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..context.capsules import load_capsule_manifest
 from ..verification.checker_rule_evidence import current_checker_rule_results
+from .rule_materials import saved_rule_line_count
 from ..config import target_paths
 from ..files import safe_target
 from ..runs.run_records import edit_run_record, execution_lock, load_saved_run, validate_run_id
@@ -41,12 +42,13 @@ def _review_state(config, run_id):
         if hashlib.sha256(data).hexdigest() != rule["sha256"]:
             raise ValueError(f"saved rule changed: {name}")
         body = data.decode("utf-8")
+        line_count = saved_rule_line_count(body)
         model_decision = decisions.get(name)
         decision = overrides.get(name) or model_decision
         entries = [entry for entry in history if entry["rule"] == name and entry["sha256"] == rule["sha256"]]
         applicability = "required" if rule.get("usage", "required") == "required" else (decision or {}).get("applies")
         included = name in offered and not measurements.get("blocked")
-        independent = _latest_evidence(entries, targets, decision, reference_version, {"passed", "failed"})
+        independent = _latest_evidence(entries, targets, decision, reference_version, line_count, {"passed", "failed"})
         if independent is None and name in checker_results:
             independent = {**checker_results[name], "source": "checker", "reason": "独立チェッカーがルール全体を検査"}
         unresolved_applicability = (
@@ -61,13 +63,13 @@ def _review_state(config, run_id):
             verification_state = "not_applicable" if applicability is False else "applicability_pending"
         rows.append({
             **rule, "integrity": "verified", "bytes": len(data), "characters": len(body),
-            "saved_file_lines": len(body.splitlines()), "snapshot": f"capsule/materials/{name}",
+            "saved_file_lines": line_count, "snapshot": f"capsule/materials/{name}",
             "model_decision": model_decision, "operator_decision": overrides.get(name),
             "applicability_evidence": _decision_spans(model_decision, evidence),
             "applicability": applicability, "applicability_needs_review": unresolved_applicability,
             "included_for_last_launch": included,
-            "read": _latest_evidence(entries, targets, decision, reference_version, {"read"}),
-            "application": _latest_evidence(entries, targets, decision, reference_version, {"applied"}),
+            "read": _latest_evidence(entries, targets, decision, reference_version, line_count, {"read"}),
+            "application": _latest_evidence(entries, targets, decision, reference_version, line_count, {"applied"}),
             "independent_verification": independent, "verification_state": verification_state,
             "history": entries,
         })
@@ -84,7 +86,11 @@ def _decision_spans(decision, evidence):
             for span in spans if span and span["file"] in evidence]
 
 
-def _latest_evidence(entries, targets, decision, reference_version, kinds):
+def _valid_range(start, end, line_count):
+    return type(start) is int and type(end) is int and 1 <= start <= end <= line_count
+
+
+def _latest_evidence(entries, targets, decision, reference_version, line_count, kinds):
     """現在の採否と対象に有効な直近の根拠を探す。読了は資料の版で決まる。"""
     for entry in reversed(entries):
         if entry["kind"] in kinds and (
@@ -93,7 +99,9 @@ def _latest_evidence(entries, targets, decision, reference_version, kinds):
                 and entry.get("reference_version") == reference_version
             )
         ):
-            return entry
+            if _valid_range(entry.get("start_line"), entry.get("end_line"), line_count):
+                return entry
+            break
     return None
 
 
@@ -113,7 +121,7 @@ def review_rules(config, run_id, *, rule=None, kind=None, version=None, start=No
         item = next((row for row in report["rules"] if row["file"] == rule), None)
         if not item:
             raise ValueError("保存済みのルールIDを指定してください。")
-        if type(start) is not int or type(end) is not int or not 1 <= start <= end <= item["saved_file_lines"]:
+        if not _valid_range(start, end, item["saved_file_lines"]):
             raise ValueError("保存本文内の行範囲を指定してください。")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("記録の理由を指定してください。")

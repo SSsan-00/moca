@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from ..context.capsules import load_capsule_manifest
 from ..files import safe_target
 from ..json_input import parse_unique_json
+from ..rules.rule_materials import saved_rule_line_count
 from ..context.source_context import target_context_snapshot
 from ..runs.worktree_targets import target_hash
 from .verification_files import configured_verification_checker, has_verification_evidence, verification_files, verification_scripts
@@ -82,7 +83,7 @@ def checker_rule_context(run_path: Path, worktree: Path, record: dict) -> dict |
         data = safe_target(capsule, Path("materials") / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != rule["sha256"]:
             raise ValueError("checker rule context: saved rule changed")
-        lines = len(data.decode("utf-8").splitlines())
+        lines = saved_rule_line_count(data.decode("utf-8"))
         if lines:
             rules[name] = {"sha256": rule["sha256"], "saved_file_lines": lines, "decision": decision}
     if not rules:
