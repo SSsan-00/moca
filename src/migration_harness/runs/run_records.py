@@ -6,7 +6,6 @@ import errno
 import json
 import msvcrt
 import math
-import os
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager

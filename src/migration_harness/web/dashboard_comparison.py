@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 from concurrent.futures import Future
-from itertools import count
 from typing import Any
 
 from ..errors import format_error

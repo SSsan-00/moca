@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import re
-import sys
 import tempfile
 import tomllib
 from pathlib import Path

@@ -23,7 +23,7 @@ from .runs.migration_capsules import (
 from .runs.migration_ledger import migration_ledger, record_migration_candidates
 from .runs.migration_workspace import prepare_migration_workspace, prepare_run
 from .runs.resume_plan import (
-    BUILD_THROUGH_STAGE, CHECKER_RESUME_STATUSES, VERIFIED_STATUSES, can_resume_build, can_resume_run,
+    BUILD_THROUGH_STAGE, CHECKER_RESUME_STATUSES, can_resume_build, can_resume_run,
     plan_build_resume, plan_checker_resume, plan_migration_resume, plan_stage_resume,
     previously_required_checker, stage_migration_rewind, validate_resume_plan,
 )
