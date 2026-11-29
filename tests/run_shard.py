@@ -32,6 +32,15 @@ REQUIRED_RUN_MODELS = {
     "tests.runs.test_run_state_contract_models.CurrentRunContractsTests.test_mutant_shortest_paths",
     "tests.runs.test_run_state_contract_traces.QueueContractTraceTests.test_restore_preserves_fifo_and_original_operation_ids",
     "tests.runs.test_run_state_contract_traces.QueueContractTraceTests.test_null_settings_are_explicit_and_invalid_saved_jobs_are_never_repaired",
+    *("tests.runs.test_run_state_queue_settings_model.QueueSettingsModelTests." + name for name in (
+        "test_model_finishes_with_settings_and_lifecycle_witnesses",
+        "test_submitted_values_launch_after_changes_and_restarts",
+        "test_mutants_have_named_shortest_counterexamples",
+    )),
+    *("tests.runs.test_run_state_contract_traces.QueueSettingsTraceTests." + name for name in (
+        "test_launch_matches_snapshot_after_setting_changes_and_restarts",
+        "test_refusal_retains_invalid_records_and_never_launches",
+    )),
     *("tests.runs.test_run_state_contract_traces.ContractTraceTests." + name for name in (
         "test_edited_target_rejects_old_finding_without_writing",
         "test_approval_is_local_but_completion_needs_both_current_targets",
