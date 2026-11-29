@@ -342,6 +342,26 @@ class ContextHandoffTests(unittest.TestCase):
         self.assertEqual(notes[-1]["state"], "needs_review")
         self.assertNotIn("note", notes[-1])
 
+    def test_current_unresolved_memos_take_priority_over_newer_decisions_in_prompt(self):
+        from migration_harness.runs.worktree_targets import target_hash
+
+        record = {"target_hashes": {"Demo.cs": target_hash(self.target)}}
+        draft = self.root / "memo.json"
+        pending = "Check the later branch of the original."
+        decisions = [f"Decision {index}" for index in range(3)]
+        for notes in [[("pending", pending)], [("decision", note) for note in decisions]]:
+            draft.write_text(json.dumps([{
+                "kind": kind, "note": note, "source_id": "php-0001", "start_line": 2, "end_line": 2,
+            } for kind, note in notes]), encoding="utf-8")
+            save_junie_memo(draft, self.run, record, phase="migration", through=1)
+
+        prompt = handoff_prompt(self.run, self.root, self.targets, record, through=1)
+        self.assertIn(pending, prompt)
+        self.assertIn("1 additional current and 0 additional stale", prompt)
+        self.assertNotIn(decisions[0], prompt)
+        self.assertLess(prompt.index(decisions[2]), prompt.index(decisions[1]))
+        self.assertEqual([pending, *decisions], [row["note"] for row in record["junie_memos"]])
+
     def test_new_reference_revision_invalidates_notes_without_changing_php_or_target(self):
         from migration_harness.context.context_handoff import junie_memo_request, save_junie_memo
         from migration_harness.context.source_context import activate_target_context

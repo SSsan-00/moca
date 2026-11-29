@@ -1,0 +1,147 @@
+{
+  "base_revision": "1f8d3956b33767173f2860d48403083b3fedfbf9",
+  "environment": {
+    "operating_system": "Windows",
+    "sdk": "9.0.313",
+    "junie": "26.11.2 (4100.11)",
+    "provider": "OpenAI BYOK (verification only)",
+    "model": "gpt-6-luna",
+    "reasoning": "medium"
+  },
+  "fixture": {
+    "php_lines": 2000,
+    "rules": 200,
+    "php_sha256": "8181a4f0e303df0bb97ac1a8d3b690ef26c9f1e2cfaa5fbc3d82187a8457ebd3",
+    "rule_bundle_sha256": "d0c673042e1c2a5cd47a2d63f4b2b253a0e871a208f61b258809a34fab26bee2",
+    "independent_policy_expected_sha256": "aeaf1f87857c4e3a5b11a8fb080c6ca2656f7de057ee84fda206632d10dc6066",
+    "capsule_hashes": [
+      "2b540efd89e67ef222dcd1add790a93d4f845ec7c4f8179f575ee2e4913dfba3",
+      "a354682e8ba4f4890db46e4881d98bb874b1bb0edf18cd5b95f2b158dbe23c68",
+      "21e46b6e865d96d0d63be88925a6f7f3a4c8748077525e91bd2d1404e7db8410"
+    ]
+  },
+  "settings": {
+    "capsule_char_limit": 32000,
+    "max_steps_each": 48,
+    "automatic_repairs_limit": 2,
+    "wall_limit_seconds": 900,
+    "brave": false
+  },
+  "result": {
+    "status": "interrupted",
+    "first_stop_reason": "trial_time_limit",
+    "stopped_state_message": "interrupted by user; current capsule can be resumed",
+    "completed_capsules": 0,
+    "total_capsules": 3,
+    "clipboard_or_special_tool_permissions_granted": false,
+    "approved_standard_fixture_trust": 2,
+    "wall_seconds_including_stop_confirmation": 927.452,
+    "browser_page_errors": [],
+    "transitions": [
+      {
+        "seconds": 26.326,
+        "state": [
+          "preparing",
+          null,
+          null,
+          0
+        ]
+      },
+      {
+        "seconds": 60.926,
+        "state": [
+          "prepared",
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "seconds": 61.781,
+        "state": [
+          "junie_running",
+          0,
+          1,
+          0
+        ]
+      }
+    ],
+    "final_target_hashes_match_initial": true,
+    "stopped_draft_persisted": false,
+    "performed_repairs": 0,
+    "build_exit_code": null,
+    "independent_checker_exit_code": null,
+    "independent_checker_result": null,
+    "php_executed": false,
+    "generated_application_executed": false,
+    "database_accessed": false
+  },
+  "detail_preselection": {
+    "decisions": 198,
+    "expected_selected": [
+      "rule-0011.txt",
+      "rule-0029.txt",
+      "rule-0046.txt",
+      "rule-0063.txt",
+      "rule-0080.txt",
+      "rule-0097.txt",
+      "rule-0114.txt",
+      "rule-0131.txt",
+      "rule-0148.txt",
+      "rule-0183.txt"
+    ],
+    "actual_selected": [
+      "rule-0011.txt",
+      "rule-0029.txt",
+      "rule-0046.txt",
+      "rule-0063.txt",
+      "rule-0080.txt",
+      "rule-0097.txt",
+      "rule-0114.txt",
+      "rule-0131.txt",
+      "rule-0148.txt",
+      "rule-0183.txt"
+    ],
+    "false_negative": [],
+    "false_positive": []
+  },
+  "token_usage": [
+    {
+      "phase": "rule_review",
+      "capsule": null,
+      "input": 1090441,
+      "output": 25271,
+      "cache_read": 892533,
+      "cache_write": 171018,
+      "responses": 59,
+      "cost_usd": 0.04562708,
+      "cost_known": 59,
+      "cost_missing": 0,
+      "uncached_input": 26890
+    },
+    {
+      "phase": "migration",
+      "capsule": 1,
+      "input": 25034,
+      "output": 705,
+      "cache_read": 1015,
+      "cache_write": 22208,
+      "responses": 4,
+      "cost_usd": 0.0033197500000000002,
+      "cost_known": 4,
+      "cost_missing": 0,
+      "uncached_input": 1811
+    }
+  ],
+  "tools": {
+    "actual_junie_launches": 2,
+    "acp_observed_native_tool_statuses": {
+      "read/completed": 39,
+      "search/completed": 12,
+      "edit/completed": 5
+    },
+    "acp_host_read_requests": 0,
+    "acp_host_duplicate_path_and_range_requests": 0,
+    "native_duplicate_path_and_range_requests": null
+  }
+}

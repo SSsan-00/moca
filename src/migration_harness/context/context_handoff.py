@@ -412,6 +412,7 @@ def _junie_memo_prompt(run_path, target_root, targets, record, through, repair_s
                 if damaged else "")
     if not pending and not stale:
         return recovery
+    pending.sort(key=lambda row: row["kind"] == "decision")
     omitted = ""
     if len(pending) > 3 or len(stale) > 3:
         omitted = (

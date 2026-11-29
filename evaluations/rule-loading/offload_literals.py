@@ -1,4 +1,5 @@
 import argparse
+from collections import Counter
 from hashlib import sha256
 from io import StringIO
 import json
@@ -142,6 +143,12 @@ def check_target(path):
 
 
 def self_test():
+    assert terminal_diagnostic('  print("SyntaxError: synthetic data")') == 'unclassified'
+    assert terminal_diagnostic('json.decoder.JSONDecodeError: Expecting value') == 'JSONDecodeError'
+    assert terminal_diagnostic("FileNotFoundError: [Errno 2] No such file or directory") == 'FileNotFoundError'
+    assert terminal_diagnostic("NameError: name 'value' is not defined") == 'NameError'
+    assert terminal_diagnostic('fatal: not a git repository (or any of the parent directories): .git') == 'GitNotRepository'
+    assert terminal_diagnostic("文字列に終端記号 ' がありません。") == 'PowerShellQuoteTerminator'
     data = fixture_php()
     last = len(data.splitlines())
     assert [value for _, value in prefix_rows(data, 'utf-8', last, True)] == list(EXPECTED)
@@ -269,6 +276,18 @@ def check_prepared_fixture():
     print('two real prepared capsules, 47/73 exact assigned values', flush=True)
 
 
+def terminal_diagnostic(output):
+    match = re.search(r'^(?:json\.decoder\.)?(SyntaxError|UnicodeEncodeError|JSONDecodeError|FileNotFoundError|NameError):',
+                      output, re.M)
+    if match:
+        return match[1]
+    if 'TerminatorExpectedAtEndOfString' in output or re.search(r'^文字列に終端記号.+がありません。', output, re.M):
+        return 'PowerShellQuoteTerminator'
+    if re.search(r'^fatal: not a git repository\b', output, re.M):
+        return 'GitNotRepository'
+    return 'unclassified'
+
+
 def saved_tools(run_id, since):
     counts = {}
     home = Path(os.environ.get('JUNIE_HOME') or Path.home() / '.junie')
@@ -282,17 +301,23 @@ def saved_tools(run_id, since):
                  'ViewFilesBlockUpdatedEvent', 'FileChangesBlockUpdatedEvent'}
         status = {'COMPLETED', 'FAILED'}
         steps = {}
+        terminal_errors = {}
         for line in data.split(b'\n')[:-1]:
             agent = json.loads(line).get('event', {}).get('agentEvent', {})
             step, kind, outcome = (agent.get(key) for key in ('stepId', 'kind', 'status'))
             if step and kind in kinds and outcome in status:
                 detail = (agent.get('command') or '') + str(agent.get('files') or '')
                 steps[step] = kind, outcome, detail
+                if kind == 'TerminalBlockUpdatedEvent' and outcome == 'FAILED':
+                    terminal_errors[step] = terminal_diagnostic(agent.get('output') or '')
+                else:
+                    terminal_errors.pop(step, None)
         if steps:
             counts[path.parent.name] = {
                 'terminal': sum(kind == 'TerminalBlockUpdatedEvent' for kind, _, _ in steps.values()),
                 'terminalFailures': sum(kind == 'TerminalBlockUpdatedEvent' and result == 'FAILED'
                                         for kind, result, _ in steps.values()),
+                'terminalFailureDiagnostics': dict(Counter(terminal_errors.values())),
                 'originalHelper': sum(kind == 'TerminalBlockUpdatedEvent' and 'php_literals' in detail
                                       for kind, _, detail in steps.values()),
                 'originalHelperFailures': sum(kind == 'TerminalBlockUpdatedEvent' and result == 'FAILED'
@@ -304,14 +329,21 @@ def saved_tools(run_id, since):
     return counts
 
 
-def trial(variant):
+def trial(variant, timeout_seconds):
     with TemporaryDirectory(prefix='moca368-trial-') as temp:
         config = fixture(Path(temp))
         run_id = str(uuid4())
         record_path = Path(config['run_root']) / run_id / 'run.json'
         stage = workflow.stage_migration_capsule
         original_command = junie_cli.build_command
-        control = ExecutionControl(on_activity=lambda _: None, on_junie_request=lambda _: None)
+        requests = 0
+
+        def record_request(request):
+            nonlocal requests
+            if request is not None:
+                requests += 1
+
+        control = ExecutionControl(on_activity=lambda _: None, on_junie_request=record_request)
         counts = [] if variant == 'candidate' else None
 
         def command(*args, **kwargs):
@@ -320,7 +352,7 @@ def trial(variant):
                          '--mcp-default-locations=false', '--skill-default-locations=false']
             return argv
 
-        timer = Timer(180, control.cancelled.set)
+        timer = Timer(timeout_seconds, control.cancelled.set)
         since, started = time(), monotonic()
         timer.start()
         try:
@@ -333,7 +365,8 @@ def trial(variant):
             timer.cancel()
         record = json.loads(record_path.read_bytes()) if record_path.is_file() else {}
         print(json.dumps({'case': variant, 'runId': run_id, 'outcome': outcome, 'seconds': round(monotonic() - started, 2),
-                          'timedOut': control.cancelled.is_set(), 'artifactRowCounts': counts,
+                          'timeoutSeconds': timeout_seconds, 'timedOut': control.cancelled.is_set(),
+                          'unansweredDashboardRequests': requests, 'artifactRowCounts': counts,
                           'completed': record.get('completed_capsules'), 'capsules': record.get('context_capsules'),
                           'build': record.get('build_exit_code'), 'checker': record.get('checker_exit_code'),
                           'repairCount': len(record.get('repair_history', [])), 'usage': record.get('token_usage'),
@@ -344,7 +377,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--judge', type=Path)
     parser.add_argument('--run', nargs='+', choices=('baseline', 'candidate'))
+    parser.add_argument('--timeout-seconds', type=int, default=180, metavar='1..1200',
+                        help='same wall-clock budget for every run (default: 180)')
     args = parser.parse_args()
+    if not 1 <= args.timeout_seconds <= 1200:
+        parser.error('--timeout-seconds must be between 1 and 1200')
     if args.judge:
         if failure := check_target(args.judge):
             print(failure)
@@ -358,4 +395,4 @@ if __name__ == '__main__':
             for env in ('DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE', 'MSBUILDDISABLENODEREUSE'):
                 os.environ[env] = '1'
             for mode in args.run:
-                trial(mode)
+                trial(mode, args.timeout_seconds)
