@@ -26,6 +26,7 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
       MOCA_EXPANDED: ${{ inputs.expanded || false }}
+      MOCA_SCROLL_REPEAT: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -173,6 +174,16 @@ jobs:
             }
           }
           $editor | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$out/editor.json" -Encoding UTF8
+
+          if ($env:MOCA_EXPANDED -eq 'true' -or $env:MOCA_SCROLL_REPEAT -eq 'true') {
+            $prefix = Join-Path $out 'scroll-abba'
+            $paired = Invoke-Probe 'Paired scroll profile' @("$root/latency.py", '--chrome', $chrome, '--runs', '5',
+              '--events', '320', '--detail-copies', '256', '--compare-scroll', '--trials', '20', '--trace', '--output', $prefix) 1
+            if ($paired.trials -ne 40 -or $paired.eventsObserved -ne 12800 -or $paired.missing -ne 0) {
+              throw 'Paired Chrome scroll trials did not retain every expected event.'
+            }
+            Write-LatencySummary $prefix "$out/scroll-abba.summary.json"
+          }
 
           if ($env:MOCA_EXPANDED -eq 'true') {
             foreach ($case in @(

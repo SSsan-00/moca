@@ -42,6 +42,12 @@ def summarize(page, server=None):
             name: {key: stats(t.get(name, {}).get(key, 0) for t in traces) for key in ("count", "ms", "maxMs", "withStack")}
             for name in sorted({name for t in traces for name in t})
         }
+    if page["options"].get("compare_scroll"):
+        result["byScrollMode"] = {
+            mode: summarize({**page, "options": {**page["options"], "compare_scroll": False},
+                             "trials": [t for t in trials if t["scroll"] == mode]})
+            for mode in ("tail", "history")
+        }
     if server:
         if server["profileId"] != page["options"]["profileId"]:
             raise ValueError("browser and server artifacts are from different invocations")

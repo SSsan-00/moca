@@ -47,8 +47,12 @@ try {
     }
   };
   socket.addEventListener("message", listener);
-  for (let i = 0; i <= args.trials; i++) {
-    if (args.tab === "progress") await evaluate("activity.scrollTop = " + (args.scroll === "history" ? "0" : "activity.scrollHeight"));
+  const warmups = args.compare_scroll ? 2 : 1;
+  const scroll = args.compare_scroll ? ["tail", "history",
+    ...Array.from({length: args.trials / 2}, () => ["tail", "history", "history", "tail"]).flat()]
+    : Array(args.trials + 1).fill(args.scroll);
+  for (const [i, mode] of scroll.entries()) {
+    if (args.tab === "progress") await evaluate("activity.scrollTop = " + (mode === "history" ? "0" : "activity.scrollHeight"));
     const before = await metrics();
     if (args.trace) {
       trace = {};
@@ -61,6 +65,7 @@ try {
       + "," + JSON.stringify(run) + ")", awaitPromise: true, returnByValue: true}, 30000 + args.events * args.pace_ms);
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     const row = result.result.value;
+    row.scroll = mode;
     row.cdpRoundTrip = performance.now() - nodeStart;
     if (args.trace) {
       const done = new Promise((resolve, reject) => {
@@ -101,9 +106,9 @@ try {
     assert.equal(events.at(-1).capsule, 5);
     assert.equal(events.at(-1).stop, false);
     assert.ok(row.logLength <= 100 && row.latestInLog, "rendered activity log must retain the latest event");
-    if (args.tab === "progress" && args.scroll === "tail") assert.ok(Math.abs(row.tailGap) < 32);
-    if (i > 0 && args.tab === "progress" && args.scroll === "history") assert.ok(row.tailGap >= 32);
-    if (i > 0) trials.push(row);
+    if (args.tab === "progress" && mode === "tail") assert.ok(Math.abs(row.tailGap) < 32);
+    if (i >= warmups && args.tab === "progress" && mode === "history") assert.ok(row.tailGap >= 32);
+    if (i >= warmups) trials.push(row);
   }
   socket.removeEventListener("message", listener);
   const clockAfter = await clocks();
