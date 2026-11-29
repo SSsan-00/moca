@@ -1,7 +1,9 @@
 from codecs import BOM_UTF8
+from collections.abc import Callable
 from os import SEEK_END
 from pathlib import Path
 import re
+from typing import NamedTuple
 
 
 _CP932_RESERVED = re.compile(r"[\u0080\uf8f0-\uf8f3]")
@@ -60,7 +62,17 @@ def decode_log_text(raw: bytes) -> str:
         return "".join(_decode_log_line(line) for line in raw.splitlines(keepends=True))
 
 
-def read_log_tail(path: Path) -> str:
+class LogTail(NamedTuple):
+    partial_line: str
+    complete_lines: str
+    truncated: bool
+
+    @property
+    def review_text(self) -> str:
+        return self.complete_lines if self.complete_lines.strip() else self.partial_line + self.complete_lines
+
+
+def read_log_tail_parts(path: Path, decode: Callable[[bytes], str] = decode_log_text) -> LogTail:
     limit = 65_536
     with path.open("rb") as stream:
         start = max(0, stream.seek(0, SEEK_END) - limit)
@@ -69,6 +81,11 @@ def read_log_tail(path: Path) -> str:
         before = stream.read(lookbehind).rsplit(b"\n", 1)[-1]
         tail = stream.read(limit)
     if not before:
-        return decode_log_text(tail)
+        return LogTail("", decode(tail), bool(start))
     first, newline, rest = tail.partition(b"\n")
-    return _decode_log_line(first, before=before) + newline.decode("ascii") + decode_log_text(rest)
+    return LogTail(_decode_log_line(first, before=before) + newline.decode("ascii"), decode(rest), True)
+
+
+def read_log_tail(path: Path) -> str:
+    tail = read_log_tail_parts(path)
+    return tail.partial_line + tail.complete_lines

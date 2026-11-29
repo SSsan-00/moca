@@ -17,6 +17,7 @@ from ..junie import acp_session, junie_cli
 from ..junie.acp_model import RequestedModel
 from ..execution import check_cancelled
 from ..files import safe_target
+from ..json_input import parse_unique_json
 from .checker_output import decode_checker_output
 
 LOG_LIMIT = 32_768
@@ -37,19 +38,10 @@ PASS_LINE = re.compile(
 VERDICTS = {"problem", "informational", "passed", "handoff", "unclear"}
 
 
-def _json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError("Duplicate JSON key")
-        obj[key] = value
-    return obj
-
-
 def parse_advisory(reply: str, line_count: int, *, allow_handoff: bool = False) -> dict[str, Any]:
     if len(reply.encode("utf-8")) > REPLY_LIMIT:
         raise ValueError("Junie advisory reply exceeds the size limit")
-    value = json.loads(reply, object_pairs_hook=_json_object)
+    value = parse_unique_json(reply)
     if not isinstance(value, dict):
         raise ValueError("Unexpected Junie advisory schema")
     is_handoff = allow_handoff and value.get("verdict") == "handoff"
@@ -202,7 +194,7 @@ def _exchange(
                 raise ValueError("Junie advisory session ended before a complete reply")
             if isinstance(raw, Exception):
                 raise raw
-            message = json.loads(raw, object_pairs_hook=_json_object)
+            message = parse_unique_json(raw)
             if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
                 raise ValueError("Invalid Junie advisory ACP frame")
             if "method" in message:

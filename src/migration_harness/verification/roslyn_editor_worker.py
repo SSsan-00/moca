@@ -14,22 +14,15 @@ _RESPONSE_LIMIT = 128 * 1024
 class _Process:
     def __init__(self, command, environment):
         self.command = tuple(command)
+        self.requests = SimpleQueue()
+        self.count = 0
+        self.retiring = False
+        self.thread = threading.Thread(target=self._exchange, daemon=True)
         self.process = subprocess.Popen(
             [*command, "--semantic-stream"], cwd=Path(command[-1]).parent, env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        self.requests = SimpleQueue()
-        self.count = 0
-        self.thread = threading.Thread(target=self._exchange, daemon=True)
-        try:
-            self.thread.start()
-        except BaseException:
-            self.process.kill()
-            self.process.wait(timeout=2)
-            self.process.stdin.close()
-            self.process.stdout.close()
-            raise
 
     def _exchange(self):
         stdin, stdout = self.process.stdin, self.process.stdout
@@ -54,11 +47,14 @@ class _Process:
         return answer
 
     def close(self):
-        self.requests.put(None)
+        if not self.retiring:
+            self.retiring = True
+            self.requests.put(None)
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(timeout=2)
-        self.thread.join(timeout=2)
+        if self.thread.ident is not None:
+            self.thread.join(timeout=2)
         if not self.thread.is_alive():
             for pipe in (self.process.stdin, self.process.stdout):
                 with suppress(OSError):
@@ -76,8 +72,8 @@ class EditorSemanticWorker:
             self._idle.cancel()
             self._idle = None
         if self._helper is not None:
-            helper, self._helper = self._helper, None
-            helper.close()
+            self._helper.close()
+            self._helper = None
 
     def _expire(self, timer):
         with self._lock:
@@ -101,10 +97,16 @@ class EditorSemanticWorker:
                 self._idle.cancel()
                 self._idle = None
             if self._helper is not None and (
-                    self._helper.command != tuple(command) or self._helper.process.poll() is not None):
+                    self._helper.retiring or self._helper.command != tuple(command)
+                    or self._helper.process.poll() is not None):
                 self._retire_locked()
             if self._helper is None:
                 self._helper = _Process(command, environment)
+                try:
+                    self._helper.thread.start()
+                except BaseException:
+                    self._retire_locked()
+                    raise
             helper = self._helper
             pending = helper.submit(payload)
             self._active = True
@@ -120,7 +122,7 @@ class EditorSemanticWorker:
             with self._lock:
                 self._active = False
                 if self._helper is helper:
-                    if not keep:
+                    if not keep or helper.retiring:
                         self._retire_locked()
                     else:
                         timer = threading.Timer(_IDLE_SECONDS, lambda: self._expire(timer))

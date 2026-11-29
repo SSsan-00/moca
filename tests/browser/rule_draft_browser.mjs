@@ -40,14 +40,26 @@ async function selectRuleSource({wait, field}, picker, item) {
     undefined, "wait for the selected rule draft or source: " + picker);
 }
 
+export async function saveRuleDraft({field, wait}, expectedEdits = 1) {
+  const button = field(saveButton);
+  const count = 'ruleDraftIO.posts.filter(entry => entry.body.action === "edit").length';
+  const {before} = await wait(`(() => {
+    if (!${button}.matches(":enabled")) return false;
+    const before = ${count};
+    ${button}.click();
+    return {before};
+  })()`, undefined, "click the enabled draft save button");
+  await wait(`${count} >= ${before + expectedEdits} && !${button}.disabled`,
+    undefined, "wait for the draft edit response and editor");
+}
+
 async function withDraft(browser, check) {
-  const {evaluate, wait, field, change, click} = browser;
-  const ready = () => wait("!" + field(saveButton) + ".disabled");
+  const {evaluate, change} = browser;
   const {id, previous} = await startRuleDraft(browser);
   const start = async () => (await startRuleDraft(browser)).id;
   const select = (picker, item) => selectRuleSource(browser, picker, item);
   const type = text => change(input, text, "input");
-  const save = async () => { await click(saveButton); await ready(); };
+  const save = expectedEdits => saveRuleDraft(browser, expectedEdits);
   const get = source => evaluate(`fetch(${JSON.stringify("rule-workspace?" + new URLSearchParams({id, ...(source ? {source} : {})}))})
     .then(r => r.json())`);
   const history = () => evaluate("ruleDraftIO.posts");
@@ -61,6 +73,7 @@ async function withDraft(browser, check) {
       const body = url === "rule-workspace" && options?.body && JSON.parse(options.body);
       if (body?.action === "edit" && io.failNext) {
         io.failNext = false;
+        io.posts.push({body, status: 409});
         return new Response("fixture save failed", {status: 409});
       }
       const response = await original(url, options);
@@ -73,7 +86,7 @@ async function withDraft(browser, check) {
       return response;
     };
   }.toString() + ")()");
-  try { await check({id, get, select, ready, start, type, save, history}); }
+  try { await check({id, get, select, start, type, save, history}); }
   finally {
     await evaluate("ruleDraftIO.restore()");
     if (previous) await select(idSelector, previous);
@@ -105,6 +118,7 @@ export async function checkRuleDraftProtection(browser) {
     assert.equal(await value(input), manual);
     assert.deepEqual(await get(a), original);
     await save();
+    assert.deepEqual((await history()).filter(({body}) => body.action === "edit").map(entry => entry.status), [409, 200]);
     assert.equal((await get(a)).text.replaceAll("\r\n", "\n"), manual);
     await click("rules-preview");
     await wait("!" + field("rules-review") + ".hidden");
@@ -142,7 +156,7 @@ export async function checkRuleSaveRecovery(browser) {
     await select(sourceSelector, b);
     await select(sourceSelector, a);
     await type("# Saved B\nPlus more\n");
-    await save();
+    await save(2);
     const additional = (await history()).slice(2);
     assert.deepEqual(additional.map(item => item.status), [200, 200, 200]);
     assert.deepEqual(additional[0].body, additional[1].body);

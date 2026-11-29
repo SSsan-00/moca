@@ -261,7 +261,7 @@ max_repair_attempts = 2
 {"schema":1,"request_id":"<依頼のID>","results":[{"rule":"rule-0001.txt","sha256":"<依頼のハッシュ>","start_line":1,"end_line":4,"status":"passed","evidence":"shipping case: zero-rate order"}]}
 ```
 
-`status` は `passed`、`failed`、`not_checked` のいずれかです。自動反映するのは今回の依頼と一致し、ルールの全文を検査した明示結果だけです。未記載・部分確認・不正な結果は人による確認に残り、同じ版での再実行でも前回の自動結果を流用しません。これらの判定にJunieは使いません。
+`status` は `passed`、`failed`、`not_checked` のいずれかです。保存資料の行番号は1始まりで、CR、LF、CRLFを改行として数えます。本文中のUnicode段落区切りなどは同じ物理行に含めます。自動反映するのは今回の依頼と一致し、ルールの全文を検査した明示結果だけです。未記載・部分確認・不正な結果は人による確認に残り、同じ版での再実行でも前回の自動結果を流用しません。これらの判定にJunieは使いません。
 
 チェッカーと `[scripts]` の通常コマンドには、実行時に絶対パスへ展開する次の別名を指定できます。Run IDを設定ファイルに書く必要はありません。ダッシュボードの引数欄でも使えます。
 

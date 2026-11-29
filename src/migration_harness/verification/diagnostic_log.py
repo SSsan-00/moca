@@ -1,30 +1,32 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
 from ..files import safe_target
+from ..log_text import LogTail, read_log_tail_parts
 from .checker_output import decode_checker_output
 
 
-def review_log(run_path: Path, name: str) -> tuple[str, bool]:
+def review_log_tail(run_path: Path, name: str) -> LogTail:
     log = safe_target(run_path, Path(name))
     if not log.is_file():
-        return "", False
-    # 表示・修正指示には直近の診断を優先して末尾を使う。元のログファイルは切り詰めない。
-    with log.open("rb") as stream:
-        start = max(0, stream.seek(0, os.SEEK_END) - 65_536)
-        stream.seek(start)
-        data = stream.read(65_536)
-    if start and b"\n" in data:
-        data = data.split(b"\n", 1)[1]
-    if name == "checker.log":
-        try:
-            return decode_checker_output(data), bool(start)
-        except UnicodeDecodeError:
-            pass
-    return data.decode("utf-8-sig", errors="replace"), bool(start)
+        return LogTail("", "", False)
+
+    def decode(data: bytes) -> str:
+        if name == "checker.log":
+            try:
+                return decode_checker_output(data)
+            except UnicodeDecodeError:
+                pass
+        return data.decode("utf-8-sig", errors="replace")
+
+    return read_log_tail_parts(log, decode)
+
+
+def review_log(run_path: Path, name: str) -> tuple[str, bool]:
+    tail = review_log_tail(run_path, name)
+    return tail.review_text, tail.truncated
 
 
 def remember_diagnostic(run_path: Path, record: dict[str, Any], kind: str) -> None:

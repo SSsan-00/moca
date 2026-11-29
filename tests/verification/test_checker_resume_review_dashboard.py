@@ -2124,6 +2124,10 @@ class SavedDashboardTests(SavedRunFixture):
             self.assertEqual(invalid.exception.code, 409)
             invalid.exception.close()
             self.assertFalse(config_path.exists())
+            self.assertEqual(self.config["checker_command"], ["cli-checker"])
+            self.assertIs(self.config.get("checker_from_cli"), True)
+            self.assertIn("toml_checker_command", self.config)
+            self.assertIsNone(self.config["toml_checker_command"])
             with self.post(url, "settings", {**request, "content": valid}) as response:
                 saved = json.load(response)
             revision, _ = self.get_ready_event(url, after=revision)

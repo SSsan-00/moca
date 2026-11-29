@@ -149,6 +149,8 @@ async function checkDashboard() {
   let proposeAnchors;
   let promptCallbacks;
   let deferredPrompt = false;
+  let deferLedger = false;
+  const shownLedgers = [];
   const modelRecords = new Map();
   const modelGroup = new Element();
   const modelFields = new Map();
@@ -192,6 +194,8 @@ async function checkDashboard() {
     bindHarnessWorkspace(value) { actions = value; },
     bindTokenRuns: () => ({}),
     migrationLedgerButton: new Element(), migrationLedgerDialog: new Element(),
+    openMigrationLedger() { runtime.migrationLedgerDialog.open = true; },
+    showMigrationLedger(ledger) { shownLedgers.push(ledger); },
     workspaceTabs: new Element(), workspaceControls() {}, setInterval() {},
     renderRunTokenSummary() {}, updateMigrationLedgerStatuses() {},
     fetch(path, options) {
@@ -199,6 +203,9 @@ async function checkDashboard() {
       const body = options.body ? JSON.parse(options.body) : {};
       const request = {path, headers: options.headers, body};
       requests.push(request);
+      if (path === "migration-ledger" && deferLedger) {
+        return new Promise(resolve => { request.resolve = ledger => resolve({ok: true, json: async () => ledger}); });
+      }
       if (path === "prompts" && !options.body) return Promise.resolve({ok: true, json: async () => ({
         run_id: options.headers.get("X-Run-ID"), conversation: [], prompts: [],
       })});
@@ -238,9 +245,9 @@ async function checkDashboard() {
   });
   runtime.window.fetch = runtime.fetch;
   vm.runInContext(fs.readFileSync(process.argv[3], "utf8"), runtime);
-  const progress = (stream, runId) => stream.onmessage({data: JSON.stringify({run_id: runId,
+  const progress = (stream, runId, fields = {}) => stream.onmessage({data: JSON.stringify({run_id: runId,
     status: exerciseModels ? "interrupted" : "idle", ready: exerciseModels,
-    resumable: exerciseModels, diff_viewer_enabled: true, worktree_path: runId})});
+    resumable: exerciseModels, diff_viewer_enabled: true, worktree_path: runId, ...fields})});
   progress(streams[0], "A");
   const switching = actions.execute("open-run", {run_id: "B"});
   streams[1].onopen();
@@ -453,6 +460,45 @@ async function checkDashboard() {
   assert.equal(resumes().at(-1).body.model_revision, modelRecords.get("A").revision);
   console.log("Dashboard: Run model order, per-Run isolation, failed save, and repeat clicks passed.");
   console.log("Dashboard: delayed progress receipts clear only the original Run draft; retries preserve each Run's ID.");
+
+  exerciseModels = false;
+  await selectRun("A");
+  deferLedger = true;
+  await runtime.migrationLedgerButton.emit("click");
+  const ledgerRequests = () => requests.filter(item => item.path === "migration-ledger");
+  const pending = ledgerRequests().at(-1);
+  const telemetry = {token_usage: [{input: 17, output: 8}], observed_at: 12, stage_timings: {}, timing_updated_at: 12,
+    activity: {sequence: 2, message: "working", kind: "heartbeat"}, phase_activity: {}, latest_activity: {}, heartbeat: 12};
+  for (const [key, value] of Object.entries(telemetry)) {
+    progress(streams.at(-1), "A", {[key]: value});
+    assert.equal(ledgerRequests().at(-1), pending, `${key} must preserve the in-flight ledger request`);
+  }
+  pending.resolve({run_id: "A", marker: "held"});
+  await flush();
+  assert.deepEqual(shownLedgers.map(row => row.marker), ["held"]);
+
+  await runtime.migrationLedgerButton.emit("click");
+  const obsolete = ledgerRequests().at(-1);
+  progress(streams.at(-1), "A", {status: "building"});
+  const current = ledgerRequests().at(-1);
+  assert.notEqual(current, obsolete, "a changed stage needs a fresh ledger");
+  current.resolve({run_id: "A", marker: "new stage"});
+  await flush();
+  obsolete.resolve({run_id: "A", marker: "old stage"});
+  await flush();
+  await runtime.migrationLedgerButton.emit("click");
+  const previousRun = ledgerRequests().at(-1);
+  await selectRun("B");
+  await runtime.migrationLedgerButton.emit("click");
+  assert.equal(ledgerRequests().at(-1).headers.get("X-Run-ID"), "B");
+  ledgerRequests().at(-1).resolve({run_id: "A", marker: "wrong Run"});
+  await flush();
+  await runtime.migrationLedgerButton.emit("click");
+  ledgerRequests().at(-1).resolve({run_id: "B", marker: "selected Run"});
+  await flush();
+  previousRun.resolve({run_id: "A", marker: "previous Run"});
+  await flush();
+  assert.deepEqual(shownLedgers.map(row => row.marker), ["held", "new stage", "selected Run"]);
 }
 
 async function checkConversationFileSwitch() {

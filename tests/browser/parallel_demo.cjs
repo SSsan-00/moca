@@ -1,14 +1,21 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 
 let tick;
-const createDemoRuns = vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8") + "\ncreateDemoRuns;", {
-  structuredClone, window: {}, setInterval: callback => { tick = callback; },
+const baseURI = "https://demo.invalid/progress-demo.html";
+const context = vm.createContext({
+  window: {}, location: {href: baseURI}, document: {baseURI}, URL, Headers, Response,
+  structuredClone, setInterval: callback => { tick = callback; },
 });
+function load(name) {
+  vm.runInContext(fs.readFileSync(path.join(process.argv[2], name), "utf8"), context);
+}
+load("dashboard_runs_demo.js");
 const units = ["注文履歴", "顧客詳細", "売上集計", "在庫照会", "請求一覧", "入金照合", "商品検索", "取引先一覧"];
 let junie = {model: "sonnet", effort: "high"};
-const demo = createDemoRuns("orders", () => units, () => {}, () => junie);
+const demo = context.createDemoRuns("orders", () => units, () => {}, () => junie);
 const active = data => data.runs.filter(run => !run.ready && !run.queued);
 const queued = data => data.runs.filter(run => run.queued).sort((a, b) => a.queue_position - b.queue_position);
 
@@ -69,5 +76,22 @@ const queued = data => data.runs.filter(run => run.queued).sort((a, b) => a.queu
   tick();
   const retried = (await demo.read()).runs.find(run => run.run_id === script.run_id);
   assert.deepEqual([retried.status, retried.ready, retried.completed_capsules], ["interrupted", true, script.completed_capsules]);
+  context.createDemoSettings = () => ({units: () => units, read: () => ({form: {junie}})});
+  load("dashboard_demo.js");
+  const transport = context.window.harnessDemoTransport;
+  const id = script.run_id;
+  const recovery = () => transport.fetch("recovery?run_id=" + id).then(response => response.json());
+  const before = await recovery();
+  assert.equal(before.status, "script_failed");
+  assert.equal(before.unknown_script.phase, "before_migration");
+  for (const [route, options] of [
+    ["resume-plan?run_id=" + id + "&start_stage=migration", {}],
+    ["control", {method: "POST", body: JSON.stringify({action: "resume-run", run_id: id})}],
+  ]) {
+    const response = await transport.fetch(route, options);
+    assert.equal(response.status, 400, route);
+    assert.match(await response.text(), /実行結果が不明なスクリプト/, route);
+    assert.deepEqual(await recovery(), before);
+  }
   console.log("Demo: five workers, FIFO resume, cancellation, and completion passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

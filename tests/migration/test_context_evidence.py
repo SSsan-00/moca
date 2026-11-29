@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import tempfile
@@ -27,6 +28,21 @@ class ContextEvidenceTests(unittest.TestCase):
         }, *references]}
         prepare_context({"project_root": str(self.root), "max_context_chars": limit}, unit, self.run)
         return json.loads((self.run / "capsule/manifest.json").read_text(encoding="utf-8"))
+
+    def test_line_coverage_matches_individual_assigned_lines(self):
+        spans = [(start, end) for start in range(1, 5) for end in range(start, 5)]
+        queries = [(start, end) for start in range(1, 6) for end in range(start, 6)]
+        for size in range(4):
+            for selection in itertools.product(spans, repeat=size):
+                lines = {line for start, end in selection for line in range(start, end + 1)}
+                coverage = context_evidence._merged_line_ranges([
+                    {"start_line": start, "end_line": end} for start, end in selection
+                ])
+                for start, end in queries:
+                    self.assertEqual(
+                        all(line in lines for line in range(start, end + 1)),
+                        context_evidence._covers(coverage, start, end), (selection, start, end),
+                    )
 
     def test_run_directory_alias_is_resolved_before_capsule_containment(self):
         self.prepare(b"<?php\necho 42;\n")
@@ -151,13 +167,15 @@ class ContextEvidenceTests(unittest.TestCase):
             span["line"] == 4 for item in part["sources"] for span in item["character_slices"]
         ))
         expected = hashlib.sha256(data).hexdigest()
-        with patch.object(context_evidence, "read_pinned_php", wraps=context_evidence.read_pinned_php) as read:
+        with (patch.object(context_evidence, "read_pinned_php", wraps=context_evidence.read_pinned_php) as read,
+              patch.object(context_evidence, "_merged_line_ranges", wraps=context_evidence._merged_line_ranges) as merge):
             scoped = context_evidence.pinned_span_verifier(self.run, first_split)
             self.assertEqual(scoped("php-0001", 2, 3), expected)
             self.assertIsNone(scoped("php-0001", 2, 4))
             self.assertIsNone(scoped("php-9999", 2, 3))
             self.assertEqual(scoped("php-0001", 1, 2), expected)
             read.assert_called_once()
+            merge.assert_called_once()
         self.assertEqual(context_evidence.pinned_span_verifier(self.run)("php-0001", 2, 4), expected)
         (self.run / "capsule/php-sources/0001.php").write_bytes(b"tampered")
         self.assertIsNone(context_evidence.pinned_span_verifier(self.run)("php-0001", 2, 3))

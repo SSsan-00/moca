@@ -11,5 +11,5 @@ class ParallelDemoTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         subprocess.run([
             node_executable(self), str(Path(__file__).with_name("parallel_demo.cjs")),
-            str(root / "src/migration_harness/web/dashboard_runs_demo.js"),
+            str(root / "src/migration_harness/web"),
         ], check=True, capture_output=True, text=True, timeout=10)

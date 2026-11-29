@@ -15,6 +15,11 @@ COMPACT_RULE_GUIDELINES = "compact-numbered-v1"
 _NUMBERED_RULE_FRAME = re.compile(r"([1-9][0-9]{0,11})-([1-9][0-9]{0,11})\n\n(`{3,})text\n")
 
 
+def saved_rule_line_count(text: str) -> int:
+    breaks = text.count("\r") + text.count("\n") - text.count("\r\n")
+    return breaks + int(bool(text) and not text.endswith(("\r", "\n")))
+
+
 def write_rule_files(directory: Path, sources: list[tuple[dict, str]]) -> list[dict]:
     """自動要約しない。分類のない既存ルールは全文を必須事項として残す。"""
     if directory.is_symlink():

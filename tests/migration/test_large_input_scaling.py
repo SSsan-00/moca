@@ -1,5 +1,6 @@
 import hashlib
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,6 +14,42 @@ from migration_harness.context.php_boundaries import function_boundaries
 
 
 class LargeInputScalingTests(unittest.TestCase):
+    def test_prepared_capsule_pins_rendered_bytes_across_a_changed_write(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            run = root / "saved"
+            source = root / "input.php"
+            source.write_bytes("<?php\r\necho '注文';\r\n".encode())
+            unit = {"id": "注文", "target": "T.cs", "targets": ["T.cs"], "inputs": [{
+                "path": source.name, "role": "php", "start_line": 1, "end_line": None, "encoding": "utf-8",
+            }]}
+            open_file = Path.open
+            rendered = []
+
+            @contextmanager
+            def replace_written_context(path, mode="r", *args, **kwargs):
+                with open_file(path, mode, *args, **kwargs) as stream:
+                    yield stream
+                if path.name == "context.md" and "w" in mode:
+                    with open_file(path, "r+b") as stream:
+                        rendered.append(stream.read())
+                        stream.seek(0)
+                        stream.write(b"!")
+
+            with patch.object(Path, "open", replace_written_context):
+                capsules.prepare_context({"project_root": root, "max_context_chars": 1600}, unit, run)
+            capsule = run / "capsule"
+            manifest = json.loads((capsule / "manifest.json").read_bytes())
+            part, = manifest["parts"]
+            expected, = rendered
+            self.assertEqual(part["sha256"], hashlib.sha256(expected).hexdigest())
+            segment = expected.decode()[manifest["segment_offset"]:]
+            self.assertEqual(part["segment_sha256"], hashlib.sha256(segment.encode()).hexdigest())
+            with self.assertRaisesRegex(ValueError, "saved context changed"):
+                migration_materials._stage_active_context(capsule, 1, Path(part["path"]), root / "staged.md",
+                                                          part["sha256"], share_verified_bytes=False)
+            self.assertFalse((root / "staged.md").exists())
+
     def test_selected_prefix_keeps_whole_functions_in_large_php(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

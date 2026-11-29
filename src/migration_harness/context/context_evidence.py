@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 from bisect import bisect_left
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -11,15 +12,19 @@ from .capsules import is_php_input, load_capsule_manifest, read_pinned_php, veri
 _MAX_PAGE = 16_384
 
 
-def _covering_ranges(ranges: list[dict[str, Any]], start: int, end: int) -> bool:
-    next_line = start
-    for item in sorted(ranges, key=lambda row: (row["start_line"], row["end_line"])):
-        if item["start_line"] > next_line:
-            break
-        next_line = max(next_line, item["end_line"] + 1)
-        if next_line > end:
-            return True
-    return False
+def _merged_line_ranges(ranges: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted((row["start_line"], row["end_line"]) for row in ranges):
+        if not merged or start > merged[-1][1] + 1:
+            merged.append((start, end))
+        elif end > merged[-1][1]:
+            merged[-1] = merged[-1][0], end
+    return merged
+
+
+def _covers(merged: list[tuple[int, int]], start: int, end: int) -> bool:
+    index = bisect_left(merged, end, key=lambda span: span[1])
+    return index < len(merged) and merged[index][0] <= start
 
 
 def _catalog(manifest: dict[str, Any], through: int | None) -> list[dict[str, Any]]:
@@ -58,11 +63,13 @@ def _catalog(manifest: dict[str, Any], through: int | None) -> list[dict[str, An
 def inspect_context(run_path: Path, through: int | None = None) -> dict[str, Any]:
     capsule, manifest = load_capsule_manifest(run_path)
     verify_pinned_php(capsule, manifest)
-    return _inspect_manifest(manifest, through)
+    return _inspect_manifest(manifest, through, _catalog(manifest, through))
 
 
-def _inspect_manifest(manifest: dict[str, Any], through: int | None) -> dict[str, Any]:
-    sources = _catalog(manifest, through)
+def _inspect_manifest(
+    manifest: dict[str, Any], through: int | None, sources: list[dict[str, Any]],
+    *, query: str | None = None,
+) -> dict[str, Any]:
     index = manifest.get("syntax_boundaries", {})
     future_ends: dict[str, dict[int, int]] = {}
     if through is not None:
@@ -78,6 +85,7 @@ def _inspect_manifest(manifest: dict[str, Any], through: int | None) -> dict[str
         names = structural.get("functions", []) if isinstance(structural, dict) else []
         if not isinstance(names, list):
             names = []
+        coverage = _merged_line_ranges(source["ranges"]) if names else []
         ends = future_ends.get(source["path"], {})
         sliced = {span["line"] for row in source["ranges"] for span in row.get("character_slices", [])} if ends else set()
         incomplete = sorted(line for line in ends.keys() & sliced
@@ -89,9 +97,10 @@ def _inspect_manifest(manifest: dict[str, Any], through: int | None) -> dict[str
                 {**name, "relationship": "lexical-only"}
                 for name in names if isinstance(name, dict)
                 and isinstance(name.get("name"), str)
+                and (query is None or name["name"].casefold() == query)
                 and type(name.get("start_line")) is int and type(name.get("end_line")) is int
                 and 0 < name["start_line"] <= name["end_line"]
-                and _covering_ranges(source["ranges"], name["start_line"], name["end_line"])
+                and _covers(coverage, name["start_line"], name["end_line"])
                 and bisect_left(incomplete, name["start_line"]) == bisect_left(incomplete, name["end_line"] + 1)
             ],
         })
@@ -103,12 +112,13 @@ def find_feature(run_path: Path, name: str, through: int | None = None) -> dict[
     if not query:
         raise ValueError("feature requires a non-empty input symbol or named PHP function")
     capsule, manifest = load_capsule_manifest(run_path)
-    result = _inspect_manifest(manifest, through)
-    pinned = {source["path"]: source for source in _catalog(manifest, through)}
+    sources = _catalog(manifest, through)
+    result = _inspect_manifest(manifest, through, sources, query=query)
+    pinned = {source["path"]: source for source in sources}
     matches: list[dict[str, Any]] = []
     for source in result["sources"]:
         declarations = [row for row in source["ranges"] if row.get("symbol", "").casefold() == query]
-        lexical = [row for row in source["functions"] if row["name"].casefold() == query]
+        lexical = source["functions"]
         if not declarations and not lexical:
             continue
         data = read_pinned_php(capsule, pinned[source["path"]])
@@ -178,9 +188,13 @@ def pinned_span_verifier(run_path: Path, through: int | None = None):
     sources = {source["id"]: source for source in _catalog(manifest, through)}
     verified = {}
 
+    @cache
+    def line_coverage(source_id: str) -> list[tuple[int, int]]:
+        return _merged_line_ranges(sources[source_id]["ranges"])
+
     def source_sha256(source_id: str, start: int, end: int) -> str | None:
         source = sources.get(source_id)
-        if source is None or not 1 <= start <= end or not _covering_ranges(source["ranges"], start, end):
+        if source is None or not 1 <= start <= end or not _covers(line_coverage(source_id), start, end):
             return None
         if source_id not in verified:
             try:
@@ -215,7 +229,7 @@ def read_context(
         raise ValueError("invalid evidence range, offset or page size")
     capsule, manifest = load_capsule_manifest(run_path)
     source = next((pin for pin in _catalog(manifest, through) if pin["id"] == source_id), None)
-    if source is None or not _covering_ranges(source["ranges"], start, end):
+    if source is None or not _covers(_merged_line_ranges(source["ranges"]), start, end):
         raise ValueError("unknown evidence ID or range outside the saved source selection")
     data = read_pinned_php(capsule, source)
     split_lines = {item["line"] for row in source["ranges"] for item in row.get("character_slices", [])}

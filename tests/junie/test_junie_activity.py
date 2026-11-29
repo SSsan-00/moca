@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import contextmanager, redirect_stdout
+from itertools import compress, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -268,6 +269,30 @@ class JunieEventTests(unittest.TestCase):
             events.read_new_events()
             self.assertEqual(total[0] - before, len(raw))
         self.assertEqual(events.usage, [18, 4, 5, 3, 1])
+
+    def test_event_chunking_and_idle_polls_preserve_usage_and_failure_delivery(self):
+        failure = agent("AgentFailureEvent", errorCode="ConnectionFailed", agent={"kind": "MainAgent"})
+        failure["event"]["state"] = "FAILED"
+        prefix = line(prompt()) + line(task()) + line(response("different-task"))
+        usage = line({**response(), "label": "日本語"})
+        data = prefix + usage + line(failure)
+        usage_end = len(prefix) + len(usage)
+        cuts = (1, len(prefix), data.index("日".encode()) + 1, usage_end - 1, usage_end, len(data) - 1)
+
+        for chosen in product((False, True), repeat=len(cuts)):
+            ends = (*compress(cuts, chosen), len(data))
+            with self.subTest(ends=ends):
+                path = self.write("partitioned")
+                events = session_events.SessionEvents("this-launch")
+                start = 0
+                for end in ends:
+                    self.append(path, raw=data[start:end])
+                    self.assertIs(events.read_new_events(), end == len(data))
+                    expected = [18, 4, 5, 3, 1] if end >= usage_end else [0] * 5
+                    self.assertEqual(events.usage, expected)
+                    self.assertIs(events.read_new_events(), False)
+                    self.assertEqual(events.usage, expected)
+                    start = end
 
     def test_later_matching_prompt_and_follow_up_tasks_keep_session_usage(self):
         events = session_events.SessionEvents("this-launch")
