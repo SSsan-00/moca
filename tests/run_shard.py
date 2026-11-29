@@ -27,11 +27,13 @@ REQUIRED_UI = {
 
 
 REQUIRED_RUN_MODELS = {
+    "tests.runs.test_run_state_contract_models.CurrentRunContractsTests.test_edits_require_a_fresh_check_only_for_the_reviewed_target",
     "tests.runs.test_run_state_contract_models.CurrentRunContractsTests.test_models_finish_and_witness_positive_paths",
     "tests.runs.test_run_state_contract_models.CurrentRunContractsTests.test_mutant_shortest_paths",
     "tests.runs.test_run_state_contract_traces.QueueContractTraceTests.test_restore_preserves_fifo_and_original_operation_ids",
     "tests.runs.test_run_state_contract_traces.QueueContractTraceTests.test_null_settings_are_explicit_and_invalid_saved_jobs_are_never_repaired",
     *("tests.runs.test_run_state_contract_traces.ContractTraceTests." + name for name in (
+        "test_edited_target_rejects_old_finding_without_writing",
         "test_approval_is_local_but_completion_needs_both_current_targets",
         "test_saved_evidence_is_not_inferred_or_rewritten",
         "test_editor_reopens_and_replays_only_the_same_request_and_version",

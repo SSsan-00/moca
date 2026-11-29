@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from tests.support.fixtures import SavedRunFixture, stub_syntax_diagnostics
 from migration_harness import execution, workflow
@@ -27,6 +28,55 @@ def digest(path):
 
 
 class ContractTraceTests(SavedRunFixture):
+    def verify_from_build(self, log):
+        plan = workflow.plan_stage_resume(self.config, self.run_id, workflow.BUILD_THROUGH_STAGE)
+        op = uuid4().hex
+        mock, calls = self.mock_commands(("dotnet", 0, b"ok"), ("check", int(bool(log)), log))
+        with mock, execution.control_scope(execution.ExecutionControl(lambda _: None, operation_id=op)):
+            workflow.resume_with_junie(self.config, self.run_id, verification_request={**plan, "id": op})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.record()["build_operation_id"], op)
+
+    def test_edited_target_rejects_old_finding_without_writing(self):
+        self.enterContext(stub_syntax_diagnostics())
+        other = self.worktree / "Other.cs"
+        other.write_bytes(b"class Other {}")
+        self.set_fixture_targets((self.target.name, other.name))
+        log = b"FIRST Example.cs:1 warning: local review\nSECOND Example.cs:1 warning: other review\n"
+        self.verify_from_build(log)
+        first, second = self.review()["findings"]
+        other.write_bytes(b"class Other { int B; }")
+        self.review(first[0], "valid at version zero")
+        old_hash = digest(self.target)
+        edited = self.target.read_bytes() + b"\n// manual edit\n"
+        self.target.write_bytes(edited)
+        snapshot = self.record_path.read_bytes()
+        history = self.record()["checker_reviews"]
+        self.assertEqual([r["target_sha256"] for r in history], [old_hash])
+        model = Approval()
+        for action in ("check A+new", "edit 1", "approve 0", "edit 0"):
+            model = step(model, approval_steps, action)
+        self.assertEqual(model.accepted(), set())
+        self.assertFalse(any(row[2] for row in self.review()["findings"]))
+        with self.assertRaisesRegex(ValueError, "reviewed file changed"):
+            self.review(second[0], "must not approve stale finding")
+        self.assertEqual(step(model, approval_steps, "approve 1"), model)
+        self.assertEqual((self.record_path.read_bytes(), self.target.read_bytes()), (snapshot, edited))
+        self.assertEqual(self.record()["checker_reviews"], history)
+
+        self.verify_from_build(log)
+        model = step(model, approval_steps, "check A+new")
+        current = self.review()["findings"]
+        self.assertEqual([row[0] for row in current], [first[0], second[0]])
+        self.assertFalse(any(row[2] for row in current))
+        self.review(second[0], "reviewed after rebuild")
+        model = step(model, approval_steps, "approve 1")
+        self.assertEqual({i for i, row in enumerate(self.review()["findings"]) if row[2]}, model.accepted())
+        reviews = self.record()["checker_reviews"]
+        self.assertEqual(reviews[:-1], history)
+        self.assertEqual((reviews[-1]["target_sha256"], reviews[-1]["reason"]),
+                         (digest(self.target), "reviewed after rebuild"))
+
     def test_approval_is_local_but_completion_needs_both_current_targets(self):
         other = self.worktree / "Other.cs"
         other.write_bytes(b"class Other {}")
@@ -34,29 +84,17 @@ class ContractTraceTests(SavedRunFixture):
         original = {path.name: digest(path) for path in (self.target, other)}
         first = b"FIRST Example.cs:1 warning: local review\n"
         second = b"SECOND Example.cs:1 warning: independent review\n"
-        sequence = 0
         self.enterContext(stub_syntax_diagnostics())
-
-        def verify(log):
-            nonlocal sequence
-            sequence += 1
-            plan = workflow.plan_stage_resume(self.config, self.run_id, workflow.BUILD_THROUGH_STAGE)
-            op = f"verify-{sequence}"
-            mock, calls = self.mock_commands(("dotnet", 0, b"ok"), ("check", int(bool(log)), log))
-            with mock, execution.control_scope(execution.ExecutionControl(lambda _: None, operation_id=op)):
-                workflow.resume_with_junie(self.config, self.run_id, verification_request={**plan, "id": op})
-            self.assertEqual(len(calls), 2)
-            self.assertEqual(self.record()["build_operation_id"], op)
 
         def complete():
             return workflow.migration_ledger(self.config, self.run_id)["completion"]["complete"]
 
-        verify(b"")
+        self.verify_from_build(b"")
         self.assertTrue(complete())
         other.write_bytes(b"class Other { int B; }")
         self.assertFalse(complete(), "COMPLETE-ALL-TARGETS")
         other.write_bytes(b"class Other {}")
-        verify(first + second)
+        self.verify_from_build(first + second)
         model = step(Approval(), approval_steps, "check A+new")
         entries = self.review()["findings"]
         self.assertEqual(len(entries), 2)
@@ -70,7 +108,7 @@ class ContractTraceTests(SavedRunFixture):
         self.assertTrue(accepted == model.accepted(), "APPROVAL-FINDING-IDENTITY")
         self.assertFalse(complete())
         self.assertEqual(self.record()["checker_reviews"][-1]["target_sha256"], original[self.target.name])
-        verify(first)
+        self.verify_from_build(first)
         model = step(model, approval_steps, "check A")
         self.assertEqual(complete(), model.all_accepted())
         self.assertTrue(complete())
@@ -80,7 +118,7 @@ class ContractTraceTests(SavedRunFixture):
         self.assertEqual(self.review()["findings"][0][2], 0 in model.accepted())
         self.assertFalse(complete(), "COMPLETE-ALL-TARGETS")
         self.assertEqual(self.record_path.read_bytes(), snapshot)
-        verify(first)
+        self.verify_from_build(first)
         self.assertEqual(self.record()["verification"]["target_hashes"],
                          {path.name: digest(path) for path in (self.target, other)})
         self.assertTrue(complete())
@@ -89,7 +127,7 @@ class ContractTraceTests(SavedRunFixture):
 
         for log in (first + first, first + b"unrecognized diagnostic\n", second):
             with self.subTest(log=log):
-                verify(log)
+                self.verify_from_build(log)
                 self.assertFalse(complete())
 
     def test_saved_evidence_is_not_inferred_or_rewritten(self):
