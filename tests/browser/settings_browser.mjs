@@ -279,6 +279,10 @@ try {
   await change("settings-context-roots", "default");
   await change(folders, "Shared\nExtra", "input");
   await wait(`${toml}.value.includes('"Extra"') && !${save}.disabled`);
+  assert.equal(await evaluate(field("settings-rules-title") + ".textContent"), "移行ルール");
+  assert.equal(await evaluate(field("settings-references-title") + ".textContent"), "参考実装");
+  await change("settings-rule-root", "app", "input");
+  await wait(`${toml}.value.includes('rule_root = "app"') && !${save}.disabled`);
   await change("settings-viewer-enabled", "false", "input");
   assert(await evaluate(`${field("settings-viewer-html")}.disabled`));
   await wait(`!${save}.disabled`);
@@ -286,6 +290,7 @@ try {
   await wait(`${field("workspace-config-feedback")}.textContent.includes("設定を保存しました")`);
   await click("workspace-config-reload");
   await wait(`!${field("workspace-config-reload")}.disabled`);
+  assert.equal(await value("settings-rule-root"), "app");
   assert.equal(await value(folders), "Shared\nExtra");
   assert.equal(await value("settings-context-roots"), "default");
   await change("settings-viewer-enabled", "", "input");
@@ -432,10 +437,53 @@ try {
     await wait(sourceValue + ".value === 'new'");
     await change("rules-drafts", "");
     await wait("!" + registered + ".hidden && " + field("rules-draft") + ".hidden");
+
+    const beforeApply = await fs.readFile(ruleConfigPath, "utf8");
+    await click("rules-start");
+    await wait(markdown + ".value.includes('字面のまま') && !" + markdown + ".disabled");
+    const updatedRule = "# 先頭のルール\n適用後の本文\n";
+    await change("rules-text", updatedRule, "input");
+    await click("rules-save-source");
+    await wait(field("rules-discard-source") + ".hidden && !" + field("rules-preview") + ".disabled");
+    await click("rules-preview");
+    const generatedPreview = "!" + field("rules-review") + ".hidden && " +
+      field("rules-destination-list") + ".textContent.includes('/published/generated/Agent.md')";
+    await wait(generatedPreview);
+    assert.equal(await fs.readFile(path.join(fixtureProject, "z-first.md"), "utf8"), ruleText);
+    const outsideRule = "# 先頭のルール\r\n外部エディタで保存した本文\r\n";
+    await fs.writeFile(path.join(fixtureProject, "z-first.md"), outsideRule);
+    await click("rules-apply");
+    await wait("!" + field("rules-external") + ".hidden && " + field("rules-review") + ".hidden && !" + markdown + ".disabled");
+    assert.equal(await evaluate(field("rules-external-text") + ".textContent"), outsideRule);
+    assert.equal(await value("rules-text"), updatedRule);
+    assert.equal(await fs.readFile(path.join(fixtureProject, "z-first.md"), "utf8"), outsideRule);
+    assert.equal(await fs.readFile(ruleConfigPath, "utf8"), beforeApply);
+    const resolvedRule = outsideRule.replaceAll("\r\n", "\n") + "適用後の本文\n";
+    await change("rules-text", resolvedRule, "input");
+    await click("rules-save-source");
+    await wait(field("rules-external") + ".hidden && !" + field("rules-preview") + ".disabled");
+    await click("rules-preview");
+    await wait(generatedPreview);
+    const draftId = await value("rules-drafts");
+    const publishedPath = await evaluate("fetch('rule-workspace?id=" + draftId +
+      "').then(r => r.json()).then(d => d.preview.rules[0].destination)");
+    const workspaceRoot = await fs.realpath(path.join(path.dirname(ruleConfigPath), "runs", ".rule-workspace"));
+    const publishedParts = path.relative(workspaceRoot, await fs.realpath(publishedPath)).split(path.sep);
+    assert.match(publishedParts[0], /^[0-9a-f]{24}$/);
+    assert.deepEqual(publishedParts.slice(1), [draftId, "published", "generated", "Agent.md"]);
+    await click("rules-apply");
+    await wait("!" + registered + ".hidden && " + name + " === 'Agent.md' && " +
+      field("rules-registered-text") + ".textContent.includes('適用後の本文')");
+    assert.equal(await fs.readFile(path.join(fixtureProject, "z-first.md"), "utf8"), outsideRule);
+    assert.equal(await fs.readFile(path.join(fixtureProject, "a-second.md"), "utf8"), "# 二番目\n");
+    const publishedText = await fs.readFile(publishedPath, "utf8");
+    assert.ok(publishedText.replaceAll("\r\n", "\n").includes(resolvedRule));
+    assert.ok(publishedText.includes("# 二番目"));
+    assert.ok((await fs.readFile(ruleConfigPath, "utf8")).includes(JSON.stringify(publishedPath)));
   } finally {
     await fs.writeFile(ruleConfigPath, baseRuleConfig);
   }
-  console.log("Browser RuleWorkspace: first configured Markdown previews without a draft, skips unavailable files, and preserves source and unsaved edits");
+  console.log("Browser RuleWorkspace: external conflict resolved into a registered version, original Markdown preserved");
   beginPhase("rule workspace live actions");
   await evaluate("(" + function () {
     const original = window.fetch;
@@ -823,9 +871,13 @@ try {
   await click("tab-settings");
   await change("settings-junie-log-language", "en", "input");
   await change("settings-junie-log-tone", "polite", "input");
+  await change("settings-rule-root", "rules/shared", "input");
   await wait(save + ".matches(':enabled')");
   await evaluate(save + ".click()");
   await wait(`${field("workspace-config-feedback")}.textContent.includes("設定を保存しました")`);
+  await click("workspace-config-reload");
+  await wait("!" + field("workspace-config-reload") + ".disabled");
+  assert.equal(await value("settings-rule-root"), "rules/shared");
   const englishPoliteLog = logStatus + " === 'Showing 1 entry.'";
   await wait(englishPoliteLog);
   assert.equal(await evaluate(log + ".documentElement.lang"), "en");
@@ -1150,6 +1202,7 @@ try {
   await stopDemoStage(designRun);
 
   const buildRun = "demo-partners";
+  await wait(runAction(designRun, "resume-stage") + "?.matches(':enabled')");
   await evaluate(runAction(designRun, "resume-stage") + ".click()");
   await wait(dialog + ".open");
   await wait(runAction(buildRun, "resume-stage") + "?.matches(':enabled')");

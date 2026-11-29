@@ -34,6 +34,30 @@ target = "Orders.cs"
     def rules(self, config):
         return [item for item in config["units"][0]["inputs"] if item["role"] == "migration_rules"]
 
+    def test_rule_folder_round_trips_without_changing_absolute_rules_or_other_inputs(self):
+        library = self.root / "shared rules"
+        library.mkdir()
+        absolute_rule = (self.root / "absolute.md").as_posix()
+        content = self.content.replace('[[units]]', f'''[[project.migration_rules]]
+path = "{absolute_rule}"
+
+[[project.references]]
+path = "example.php"
+role = "reference_php"
+
+[[units]]''', 1)
+        for folder in ("shared rules", library.as_posix()):
+            with self.subTest(folder=folder):
+                draft = build_settings_draft(content, {"project": {"rule_root": folder}})
+                config = self.save(draft["content"])
+                self.assertEqual(build_settings_draft(read_settings(self.path)[0].decode())["form"]["project"]["rule_root"], folder)
+                self.assertEqual([row["path"] for row in self.rules(config)], [(library / "rules.md").as_posix(), absolute_rule])
+                self.assertEqual({row["path"] for row in config["units"][0]["inputs"] if row["role"] != "migration_rules"},
+                                 {"orders.php", "example.php"})
+        cleared = build_settings_draft(draft["content"], {"project": {"rule_root": ""}})
+        self.assertNotIn("rule_root", tomlkit.parse(cleared["content"])["project"])
+        self.assertEqual([row["path"] for row in self.rules(self.save(cleared["content"]))], ["rules.md", absolute_rule])
+
     def test_form_save_reload_and_raw_edit_round_trip_preserve_comments_and_unknown_fields(self):
         draft = build_settings_draft(self.content)
         rules = draft["form"]["migrationRules"]

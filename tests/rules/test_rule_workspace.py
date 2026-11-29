@@ -1,12 +1,15 @@
 import base64
 import ctypes
 import json
+import msvcrt
 import os
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
@@ -21,6 +24,39 @@ from migration_harness.junie.reply_text import unwrap_json_fence
 from migration_harness.web.dashboard_settings import save_settings_file
 from migration_harness.rules.rule_workspace import RuleWorkspace, _diff
 from migration_harness.rules.rule_chat import RuleChat, decode_reply
+
+
+def interrupt_rule_publication(config, action, boundary):
+    config = json.loads(config)
+    action = json.loads(action)
+    settings = Path(config["config_path"])
+    originals = Path(config["project_root"]).resolve()
+    replace = os.replace
+
+    def forbid_source_writes(event, args):
+        if event == "open" and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+            paths = args[:1]
+        elif event == "os.rename":
+            paths = args[:2]
+        elif event in {"os.remove", "os.chmod", "os.utime"}:
+            paths = args[:1]
+        else:
+            return
+        for name in paths:
+            if isinstance(name, (str, bytes)) and Path(os.fsdecode(name)).resolve().is_relative_to(originals):
+                raise AssertionError(f"publication touched the source directory: {event} {name}")
+
+    def interrupt(source, destination):
+        if not Path(destination).is_file() or not settings.samefile(destination):
+            return replace(source, destination)
+        if boundary == "after":
+            replace(source, destination)
+        os._exit(73)
+
+    sys.addaudithook(forbid_source_writes)
+    with patch.object(os, "replace", interrupt):
+        RuleWorkspace(config).action(action, lambda content, version, commit: save_settings_file(
+            settings, content, version, commit=commit))
 
 
 class RuleReplyTests(unittest.TestCase):
@@ -130,14 +166,21 @@ end_line = 1
 
     def send(self, data, action, **fields):
         return self.workspace.action({"id": data["id"], "revision": data["revision"], "action": action, **fields},
-                                     lambda content, version, verify_origins: save_settings_file(
-                                         self.config_path, content, version, verify_origins=verify_origins))
+                                     lambda content, version, commit: save_settings_file(
+                                         self.config_path, content, version, commit=commit))
 
     def apply(self, draft):
         preview = self.send(draft, "preview")
         return self.send(preview, "apply", confirmed=True, preview=preview["preview"]["token"])
 
-    def test_add_and_edit_preview_apply_and_next_draft_uses_original(self):
+    def run_guidelines(self, name):
+        config = load_config(self.config_path)
+        run = self.root / name
+        prepare_context(config, config["units"][0], run)
+        capsule, manifest = load_capsule_manifest(run)
+        return render_guidelines(capsule / "materials", manifest, selected=frozenset())
+
+    def test_add_and_edit_preview_publish_and_reopen_approved_sources(self):
         original = self.config_path.read_bytes()
         draft = self.workspace.start()
         new_data = b"\xef\xbb\xbfdetail\r\nexception"
@@ -149,14 +192,23 @@ end_line = 1
         ready = self.send(draft, "preview")
         self.assertIn("new exception", ready["preview"]["text_diff"])
         self.assertIn("When importing", ready["preview"]["toml_diff"])
+        self.assertNotIn("overwrite", ready["preview"])
         self.assertEqual(self.config_path.read_bytes(), original)
+        self.assertEqual((self.app / "original.md").read_bytes(), b"first\r\nexception\r\n")
         saved = self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])
         self.assertTrue(saved["applied"])
         settings = self.config_path.read_text()
         for part in ("# main comment", "# untouched", "rule header comment", "rule body comment"):
             self.assertIn(part, settings)
+        rules = tomllib.loads(settings)["project"]["migration_rules"]
+        published = self.workspace.draft(saved["id"]) / "published/generated"
+        self.assertTrue(all(Path(item["path"]).resolve().is_relative_to(published.resolve()) for item in rules))
+        self.assertEqual([Path(item["destination"]).resolve() for item in ready["preview"]["rules"]],
+                         [Path(item["path"]).resolve() for item in rules])
         self.assertEqual((self.app / "original.md").read_bytes(), b"first\r\nexception\r\n")
+        self.assertIn("new exception", self.run_guidelines("published-run"))
         next_draft = self.workspace.start()
+        self.assertEqual([item["name"] for item in next_draft["files"]], ["original.md", "extra.md"])
         path = self.workspace.draft(next_draft["id"])
         self.assertEqual((path / "sources/rule-0001.md").read_bytes(), b"first\r\nnew exception\r\n")
         self.assertEqual((path / "sources/rule-0002.md").read_bytes(), new_data)
@@ -225,6 +277,18 @@ end_line = 1
                 worker.join(3)
                 self.assertFalse(worker.is_alive())
         return self.workspace.snapshot(draft["id"])
+
+    def test_whole_file_organization_publishes_the_approved_reading_scope(self):
+        self.config_path.write_bytes(self.config_path.read_bytes().replace(
+            b"usage = 'required'", b"usage = 'reference'\ndescription = 'Original purpose'"))
+        draft = self.send(self.workspace.start(), "edit", source="rule-0001.md", text="always preserve order\n")
+        plan = {"format_version": 2, "documents": [{"path": "Agent.md", "title": "Core",
+                 "parts": [{"source": "rule-0001.md", "start": 1, "end": 1}]}]}
+        self.apply(self.optimize_with_plan(draft, plan))
+        registered = tomllib.loads(self.config_path.read_text(encoding="utf-8"))["project"]["migration_rules"]
+        self.assertEqual(registered[0]["usage"], "required")
+        self.assertIn("always preserve order", self.run_guidelines("organized-run"))
+        self.assertEqual((self.app / "original.md").read_bytes(), b"first\r\nexception\r\n")
 
     def test_next_draft_preserves_the_applied_mandatory_ranges_and_reading_conditions(self):
         self.config_path.write_text(self.config_path.read_text(encoding="utf-8").replace(
@@ -297,7 +361,17 @@ end_line = 1
         demoted["documents"][1]["parts"][0].update(start=3, end=3)
         fresh = self.optimize_with_plan(wrong, demoted)
         self.apply(fresh)
+        self.assertTrue((self.app / "original.md").read_text(encoding="utf-8").startswith(mandatory))
         assert_supply(4, new_required=True)
+
+        original = self.app / "original.md"
+        original.write_bytes(original.read_bytes() + b"From an external editor.\n")
+        opened = self.workspace.start()
+        reopened = self.workspace.file_text(opened["id"], "rule-0001.md")["text"]
+        self.assertTrue(reopened.startswith("New heading."))
+        self.assertIn("From an external editor.", reopened)
+        with self.assertRaisesRegex(ValueError, "採用済みルールの原文"):
+            self.send(opened, "preview")
 
     def test_failed_final_state_write_never_exposes_new_markdown_at_the_old_revision(self):
         original_toml = self.config_path.read_bytes()
@@ -476,20 +550,85 @@ end_line = 1
             self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])
         self.assertIn("# concurrent", self.config_path.read_text())
 
-    def test_changed_registered_source_blocks_preview_and_preserves_edited_draft(self):
+    def test_external_conflict_preserves_both_versions_until_resolved(self):
         draft = self.workspace.start()
         draft = self.send(draft, "edit", source="rule-0001.md", text="approved draft change\n")
-        original_toml = self.config_path.read_bytes()
         original = self.app / "original.md"
         original.write_bytes(b"external change\r\n")
-        with self.assertRaisesRegex(ValueError, "登録元"):
-            self.send(draft, "preview")
-        self.assertEqual(self.config_path.read_bytes(), original_toml)
-        self.assertEqual(original.read_bytes(), b"external change\r\n")
-        self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["text"], "approved draft change\r\n")
+        conflict = self.send(draft, "preview")
+        self.assertTrue(conflict["files"][0]["external_conflict"])
+        self.assertNotIn("preview", conflict)
+        file = self.workspace.file_text(draft["id"], "rule-0001.md")
+        self.assertEqual((file["text"], file["external"]["text"]), ("approved draft change\r\n", "external change\r\n"))
+        with self.assertRaisesRegex(ValueError, "最新の外部の版"):
+            self.send(conflict, "edit", source="rule-0001.md", text="unconfirmed resolution\n")
+        with self.assertRaisesRegex(ValueError, "再確認"):
+            self.send(conflict, "apply", confirmed=True, preview="stale")
+        original.write_bytes(b"external change again\r\n")
+        conflict = self.send(conflict, "preview")
+        latest = self.workspace.file_text(draft["id"], "rule-0001.md")["external"]
+        self.assertEqual(latest["text"], "external change again\r\n")
+        with self.assertRaisesRegex(ValueError, "最新の外部の版"):
+            self.send(conflict, "edit", source="rule-0001.md", external_version=file["external"]["version"], text="stale\n")
+        resolved = self.send(conflict, "edit", source="rule-0001.md", external_version=latest["version"],
+                             text="approved draft change\nexternal change again\n")
+        self.assertNotIn("external_conflict", resolved["files"][0])
+        ready = self.send(resolved, "preview")
+        self.assertIn("+approved draft change", ready["preview"]["text_diff"])
+        self.assertEqual(original.read_bytes(), b"external change again\r\n")
+        self.assertTrue(self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])["applied"])
+        self.assertEqual(original.read_bytes(), b"external change again\r\n")
+        self.assertIn("approved draft change\r\nexternal change again", self.run_guidelines("resolved-run"))
+
+    def test_external_update_after_preview_refreshes_the_same_draft_and_requires_review(self):
+        original = self.app / "original.md"
+        original.write_bytes(b"head\r\nline 2\r\nline 3\r\nline 4\r\ntail\r\n")
+        draft = self.workspace.start()
+        draft = self.send(draft, "edit", source="rule-0001.md", text="edited head\nline 2\nline 3\nline 4\ntail\n")
+        ready = self.send(draft, "preview")
+        external = b"\xef\xbb\xbfhead\nline 2\nline 3\nline 4\nedited tail\n"
+        original.write_bytes(external)
+        refreshed = self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])
+        self.assertEqual(refreshed["id"], ready["id"])
+        self.assertTrue(refreshed["external_updated"])
+        self.assertNotIn("applied", refreshed)
+        self.assertNotEqual(refreshed["preview"]["token"], ready["preview"]["token"])
+        self.assertEqual(original.read_bytes(), external)
+        merged = b"\xef\xbb\xbfedited head\nline 2\nline 3\nline 4\nedited tail\n"
+        self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["version"], sha256(merged).hexdigest())
+        self.assertTrue(self.send(refreshed, "apply", confirmed=True, preview=refreshed["preview"]["token"])["applied"])
+        self.assertEqual(original.read_bytes(), external)
+        next_draft = self.workspace.start()
+        self.assertEqual(self.workspace.file_text(next_draft["id"], "rule-0001.md")["version"], sha256(merged).hexdigest())
+
+    def test_external_only_edit_refreshes_the_draft_without_overwriting_the_file(self):
+        original = self.app / "original.md"
+        draft = self.workspace.start()
+        external = b"\xef\xbb\xbfexternal only\r\n"
+        original.write_bytes(external)
+        ready = self.send(draft, "preview")
+        self.assertTrue(ready["external_updated"])
+        self.assertNotIn("overwrite", ready["preview"])
+        self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["text"], "external only\r\n")
+        stamp = original.stat().st_mtime_ns
+        self.assertTrue(self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])["applied"])
+        self.assertEqual((original.read_bytes(), original.stat().st_mtime_ns), (external, stamp))
+
+    def test_external_edit_invalidates_an_organization_plan_with_old_line_numbers(self):
+        plan = {"format_version": 2, "documents": [{"path": "Agent.md", "title": "Core",
+                 "parts": [{"source": "rule-0001.md", "start": 1, "end": 2}]}]}
+        draft = self.optimize_with_plan(self.workspace.start(), plan)
+        original = self.app / "original.md"
+        original.write_bytes(b"first\r\nexception\r\nnew line\r\n")
+        updated = self.send(draft, "preview")
+        self.assertTrue(updated["external_updated"])
+        self.assertNotIn("preview", updated)
+        self.assertIn("整理案を作り直す", updated["review_notice"])
+        self.assertIn("new line", self.workspace.file_text(draft["id"], "rule-0001.md")["text"])
 
     def test_changed_source_during_settings_validation_blocks_commit(self):
-        draft = self.send(self.workspace.start(), "preview")
+        draft = self.send(self.workspace.start(), "edit", source="rule-0001.md", text="approved change\n")
+        draft = self.send(draft, "preview")
         before = self.config_path.read_bytes()
         original = self.app / "original.md"
 
@@ -537,11 +676,43 @@ end_line = 1
         self.assertEqual(self.config_path.read_bytes(), edited)
         self.assertEqual(self.workspace.snapshot(ready["id"])["preview"], ready["preview"])
 
+    def test_external_save_at_publication_survives_and_reaches_the_next_draft(self):
+        original = self.app / "original.md"
+        original.write_bytes(b"OLD_HEAD\nline2\nline3\nline4\nOLD_TAIL\n")
+        draft = self.send(self.workspace.start(), "edit", source="rule-0001.md",
+                          text="APPROVED_HEAD\nline2\nline3\nline4\nOLD_TAIL\n")
+        ready = self.send(draft, "preview")
+        replace = os.replace
+        external = b"OLD_HEAD\nline2\nline3\nline4\nEXTERNAL_TAIL\n"
+
+        def save_external_then_switch(source, target):
+            if Path(target).is_file() and self.config_path.samefile(target):
+                original.write_bytes(external)
+            return replace(source, target)
+
+        with patch.object(os, "replace", save_external_then_switch):
+            self.assertTrue(self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])["applied"])
+        self.assertEqual(original.read_bytes(), external)
+        guidelines = self.run_guidelines("approved-run")
+        self.assertIn("APPROVED_HEAD", guidelines)
+        self.assertIn("OLD_TAIL", guidelines)
+        self.assertNotIn("EXTERNAL_TAIL", guidelines)
+        reopened = self.workspace.start()
+        self.assertEqual(self.workspace.file_text(reopened["id"], "rule-0001.md")["text"],
+                         "APPROVED_HEAD\nline2\nline3\nline4\nEXTERNAL_TAIL\n")
+
     def test_managed_pack_checks_the_currently_registered_markdown(self):
         first = self.apply(self.workspace.start())
+        path = self.workspace.draft(first["id"])
+        state_file = path / "state.json"
+        state = json.loads(state_file.read_bytes())
+        del state["originals"]
+        state_file.write_text(json.dumps(state), encoding="utf-8")
         second = self.workspace.start()
         before = self.config_path.read_bytes()
-        registered = self.workspace.draft(first["id"]) / "published/generated/Agent.md"
+        registered_name = tomllib.loads(before.decode())["project"]["migration_rules"][0]["path"]
+        registered = Path(registered_name)
+        self.assertTrue(registered.samefile(self.workspace.draft(first["id"]) / "published/generated/Agent.md"))
         registered.write_bytes(registered.read_bytes() + b"new published obligation\n")
         with self.assertRaisesRegex(ValueError, "登録元"):
             self.send(second, "preview")
@@ -552,7 +723,7 @@ end_line = 1
         self.assertEqual(self.workspace.snapshot(second["id"])["files"], second["files"])
         recovered = self.app / "recovered.md"
         recovered.write_bytes(registered.read_bytes())
-        content = before.decode().replace(registered.as_posix(), recovered.as_posix())
+        content = before.decode().replace(registered_name, recovered.as_posix())
         save_settings_file(self.config_path, content, second["base"])
         fresh = self.workspace.start()
         self.assertIn("new published obligation", self.workspace.file_text(fresh["id"], "rule-0001.md")["text"])
@@ -572,15 +743,174 @@ end_line = 1
 
     def test_absolute_registered_original_uses_same_project_snapshot(self):
         external = self.root / "external.md"
-        external.write_bytes(b"ABSOLUTE_RULE\n")
+        external.write_bytes(b"\xef\xbb\xbfABSOLUTE_RULE\r\n")
         content = self.config_path.read_text(encoding="utf-8").replace(
             "'original.md'", json.dumps(external.as_posix()),
         )
-        self.config_path.write_text(content, encoding="utf-8")
+        self.config_path.write_text(content.replace("run_root = 'runs'", "run_root = 'runs'\nrule_root = 'elsewhere'"), encoding="utf-8")
         draft = self.workspace.start()
-        self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["text"], "ABSOLUTE_RULE\n")
-        self.assertTrue(self.apply(draft)["applied"])
-        self.assertEqual(external.read_bytes(), b"ABSOLUTE_RULE\n")
+        self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["text"], "ABSOLUTE_RULE\r\n")
+        config = load_config(self.config_path)
+        earlier = self.root / "saved-run"
+        prepare_context(config, config["units"][0], earlier)
+        changed = self.send(draft, "edit", source="rule-0001.md", text="UPDATED_RULE\n")
+        preview = self.send(changed, "preview")
+        with self.assertRaisesRegex(ValueError, "確認して"):
+            self.send(preview, "apply", confirmed=False, preview=preview["preview"]["token"])
+        self.assertEqual(external.read_bytes(), b"\xef\xbb\xbfABSOLUTE_RULE\r\n")
+        self.assertIn("Agent.md", preview["preview"]["toml_diff"])
+        self.assertTrue(self.send(preview, "apply", confirmed=True, preview=preview["preview"]["token"])["applied"])
+        self.assertEqual(external.read_bytes(), b"\xef\xbb\xbfABSOLUTE_RULE\r\n")
+        later = self.root / "next-run"
+        config = load_config(self.config_path)
+        prepare_context(config, config["units"][0], later)
+        for run, expected, absent in [(earlier, "ABSOLUTE_RULE", "UPDATED_RULE"), (later, "UPDATED_RULE", "ABSOLUTE_RULE")]:
+            capsule, manifest = load_capsule_manifest(run)
+            guidelines = render_guidelines(capsule / "materials", manifest, selected=frozenset())
+            self.assertIn(expected, guidelines)
+            self.assertNotIn(absent, guidelines)
+
+    def test_rule_folder_selects_the_relative_source_for_display_publication_and_run(self):
+        library = self.root / "shared rules"
+        library.mkdir()
+        rule = library / "original.md"
+        rule.write_bytes(b"RULE_FROM_FOLDER\r\n")
+        before = self.config_path.read_bytes().replace(b"run_root = 'runs'", b"run_root = 'runs'\nrule_root = 'shared rules'")
+        self.config_path.write_bytes(before)
+        self.assertEqual(self.workspace.first_registered_source(), {"name": "original.md", "text": "RULE_FROM_FOLDER\r\n"})
+        draft = self.workspace.start()
+        self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["text"], "RULE_FROM_FOLDER\r\n")
+        draft = self.send(draft, "edit", source="rule-0001.md", text="UPDATED_FOLDER_RULE\n")
+        ready = self.send(draft, "preview")
+        self.assertNotIn("overwrite", ready["preview"])
+        self.assertTrue(self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])["applied"])
+        self.assertEqual(rule.read_bytes(), b"RULE_FROM_FOLDER\r\n")
+        self.assertEqual((self.app / "original.md").read_bytes(), b"first\r\nexception\r\n")
+        self.assertIn("UPDATED_FOLDER_RULE", self.run_guidelines("prepared"))
+
+    def two_rule_preview(self):
+        original = self.app / "original.md"
+        original.write_bytes(b"A_OLD\n")
+        second = self.app / "second.md"
+        second.write_bytes(b"B_OLD\n")
+        before = self.config_path.read_bytes() + b"\n[[project.migration_rules]]\npath = 'second.md'\nusage = 'required'\n"
+        self.config_path.write_bytes(before)
+        draft = self.workspace.start()
+        draft = self.send(draft, "edit", source="rule-0001.md", text="A_NEW\n")
+        draft = self.send(draft, "edit", source="rule-0002.md", text="B_NEW\n")
+        return before, self.send(draft, "preview")
+
+    def assert_published_pair(self, name, expected):
+        guidelines = self.run_guidelines(name)
+        markers = {"A_OLD", "B_OLD", "A_NEW", "B_NEW"}
+        self.assertEqual({marker for marker in markers if marker in guidelines}, set(expected))
+        self.assertEqual((self.app / "original.md").read_bytes(), b"A_OLD\n")
+        self.assertEqual((self.app / "second.md").read_bytes(), b"B_OLD\n")
+
+    def test_failed_settings_switch_keeps_the_previous_pair_and_can_retry(self):
+        before, ready = self.two_rule_preview()
+        replace = os.replace
+
+        def fail_switch(source, target):
+            if Path(target).is_file() and self.config_path.samefile(target):
+                raise PermissionError("fixture settings switch failure")
+            return replace(source, target)
+
+        token = ready["preview"]["token"]
+        with patch.object(os, "replace", fail_switch):
+            with self.assertRaisesRegex(PermissionError, "fixture settings switch failure"):
+                self.send(ready, "apply", confirmed=True, preview=token)
+        self.assertEqual(self.config_path.read_bytes(), before)
+        self.assert_published_pair("failed-switch", ("A_OLD", "B_OLD"))
+        reopened = RuleWorkspace(self.config).snapshot(ready["id"])
+        self.assertFalse(reopened.get("applied"))
+        self.assertEqual(reopened["preview"]["token"], token)
+        self.assertTrue(self.send(ready, "apply", confirmed=True, preview=token)["applied"])
+        self.assert_published_pair("retried-switch", ("A_NEW", "B_NEW"))
+
+    def test_settings_save_after_publication_marker_preserves_the_external_toml(self):
+        before, ready = self.two_rule_preview()
+        edited = before + b"\n# external settings saved\n"
+        state_file = self.workspace.draft(ready["id"]) / "state.json"
+        replace = os.replace
+
+        def edit_after_marker(source, target):
+            is_state = Path(target).is_file() and state_file.samefile(target)
+            result = replace(source, target)
+            if is_state and "published_config" in json.loads(state_file.read_bytes()):
+                self.config_path.write_bytes(edited)
+            return result
+
+        with patch.object(os, "replace", edit_after_marker):
+            with self.assertRaisesRegex(ValueError, "設定ファイルが更新"):
+                self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])
+        self.assertEqual(self.config_path.read_bytes(), edited)
+        self.assertFalse(RuleWorkspace(self.config).snapshot(ready["id"]).get("applied"))
+        self.assert_published_pair("external-toml", ("A_OLD", "B_OLD"))
+
+    def test_competing_preview_cannot_rebuild_a_pack_during_publication(self):
+        _, ready = self.two_rule_preview()
+        competitor = RuleWorkspace(self.config)
+        self.addCleanup(competitor.close)
+        generated = self.workspace.draft(ready["id"]) / "published/generated/Agent.md"
+        initial = generated.stat()
+        lock_contested = Event()
+        replace = os.replace
+        locking = msvcrt.locking
+
+        def competing_preview():
+            def verify_lock(fd, mode, size):
+                if mode == msvcrt.LK_LOCK:
+                    with self.assertRaises(OSError):
+                        locking(fd, msvcrt.LK_NBLCK, size)
+                    lock_contested.set()
+                return locking(fd, mode, size)
+
+            with patch.object(msvcrt, "locking", verify_lock):
+                return competitor.action({"action": "preview", "id": ready["id"], "revision": ready["revision"]},
+                                         lambda *_: self.fail("preview must not change settings"))
+
+        def start_competitor(source, target):
+            nonlocal preview
+            if Path(target).is_file() and self.config_path.samefile(target):
+                preview = worker.submit(competing_preview)
+                self.assertTrue(lock_contested.wait(10))
+            return replace(source, target)
+
+        preview = None
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            with patch.object(os, "replace", start_competitor):
+                self.assertTrue(self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])["applied"])
+            with self.assertRaisesRegex(ValueError, "更新済み"):
+                preview.result(timeout=15)
+        final = generated.stat()
+        self.assertEqual((final.st_ino, final.st_mtime_ns), (initial.st_ino, initial.st_mtime_ns))
+        self.assert_published_pair("contested-switch", ("A_NEW", "B_NEW"))
+
+    def test_forced_exit_at_settings_switch_selects_one_generation(self):
+        before, ready = self.two_rule_preview()
+        action = {"action": "apply", "id": ready["id"], "revision": ready["revision"],
+                  "confirmed": True, "preview": ready["preview"]["token"]}
+        script = ("import sys; from tests.rules.test_rule_workspace import interrupt_rule_publication; "
+                  "interrupt_rule_publication(*sys.argv[1:])")
+        for boundary in ("before", "after"):
+            with self.subTest(boundary=boundary):
+                child = subprocess.run([sys.executable, "-c", script, json.dumps(self.config), json.dumps(action), boundary],
+                                       capture_output=True, text=True, timeout=60)
+                self.assertEqual(child.returncode, 73, child.stderr)
+                if boundary == "after":
+                    with self.config_path.open("ab") as settings:
+                        settings.write(b"\n# unrelated settings edit after publication\n")
+                reopened = RuleWorkspace(self.config).snapshot(ready["id"])
+                if boundary == "before":
+                    self.assertFalse(reopened.get("applied"))
+                    self.assertEqual(reopened["preview"]["token"], action["preview"])
+                    self.assertEqual(self.config_path.read_bytes(), before)
+                    self.assert_published_pair("before-switch", ("A_OLD", "B_OLD"))
+                else:
+                    self.assertTrue(reopened["applied"])
+                    self.assertNotIn("preview", reopened)
+                    self.assert_published_pair("after-switch", ("A_NEW", "B_NEW"))
 
     def test_project_root_case_alias_still_uses_the_live_project(self):
         content = self.config_path.read_text(encoding="utf-8").replace("root = 'app'", "root = 'APP'")
@@ -618,8 +948,31 @@ end_line = 1
         self.assertTrue(metadata.exists())
         self.assertEqual(self.config_path.read_bytes(), before)
 
+    def test_open_draft_from_before_writeback_can_be_reviewed_again_and_applied(self):
+        draft = self.send(self.workspace.start(), "edit", source="rule-0001.md", text="existing draft\n")
+        ready = self.send(draft, "preview")
+        metadata = self.workspace.draft(draft["id"]) / "state.json"
+        state = json.loads(metadata.read_bytes())
+        del state["originals"]
+        state["preview"]["overwrite"] = [str(self.app / "original.md")]
+        metadata.write_text(json.dumps(state), encoding="utf-8")
+        self.assertNotIn("preview", self.workspace.snapshot(ready["id"]))
+        with self.assertRaisesRegex(ValueError, "差分を再確認"):
+            self.send(ready, "apply", confirmed=True, preview=ready["preview"]["token"])
+        self.assertTrue(self.apply(ready)["applied"])
+        self.assertEqual((self.app / "original.md").read_bytes(), b"first\r\nexception\r\n")
+        self.assertIn("existing draft", self.run_guidelines("legacy-draft-run"))
+
     def test_archives_keep_previous_and_block_saved_run_references(self):
-        a = self.apply(self.workspace.start())
+        first = self.workspace.start()
+        first = self.send(first, "classification", source="rule-0001.md", usage="reference",
+                          description="When handling the exception", confirm_scope=True)
+        plan = {"format_version": 2, "documents": [
+            {"path": "Agent.md", "title": "Core", "parts": [{"source": "rule-0001.md", "start": 1, "end": 1}]},
+            {"path": "details/exception.md", "title": "Exception", "description": "When handling the exception",
+             "parts": [{"source": "rule-0001.md", "start": 2, "end": 2}]},
+        ]}
+        a = self.apply(self.optimize_with_plan(first, plan))
         b = self.apply(self.workspace.start())
         self.apply(self.workspace.start())
         run = self.root / "runs" / "fixture"
@@ -1045,7 +1398,7 @@ time.sleep(20)
             self.send(state, "apply", confirmed=True, preview=old_token)
         self.assertEqual(self.config_path.read_bytes(), toml)
         self.assertTrue(self.apply(state)["applied"])
-        self.assertNotEqual(self.config_path.read_bytes(), toml)
+        self.assertIn("published/generated/Agent.md", self.config_path.read_text(encoding="utf-8"))
         self.assertEqual(source.read_bytes(), original)
 
     def test_rule_workspace_answers_only_current_permission_and_keeps_toml_unchanged(self):

@@ -16,6 +16,7 @@ from ..errors import format_error
 from ..execution import ExecutionControl, OperationCancelled, control_scope
 from ..files import harness_asset
 from ..junie.junie_cli import list_models
+from ..runs.run_records import execution_lock
 from . import DASHBOARD_ERRORS
 from .settings_form import build_settings_draft
 
@@ -27,7 +28,7 @@ def read_settings(path: Path) -> tuple[bytes, str]:
     return data, hashlib.sha256(data).hexdigest()
 
 
-def save_settings_file(path: Path, content: str, version: str, *, manager=None, verify_origins=None) -> dict[str, Any]:
+def save_settings_file(path: Path, content: str, version: str, *, manager=None, commit=None) -> dict[str, Any]:
     # 設定ファイルと同じディレクトリで検証し、相対パスの基準を保つ。
     with NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", newline="", delete=False) as stream:
         candidate = Path(stream.name)
@@ -36,11 +37,12 @@ def save_settings_file(path: Path, content: str, version: str, *, manager=None, 
         normalized = load_config(candidate)
         normalized["config_path"] = str(path)
         with manager.settings_switch(normalized) if manager else nullcontext():
-            if verify_origins:
-                verify_origins(Path(normalized["project_root"]))
             if read_settings(path)[1] != version:
                 raise ValueError("設定ファイルが更新されています。最新の設定を読み込み、変更を反映し直してください。")
-            candidate.replace(path)
+            if commit is None:
+                candidate.replace(path)
+            else:
+                commit(normalized, path, candidate)
         return normalized
     finally:
         candidate.unlink(missing_ok=True)
@@ -52,13 +54,14 @@ def send_rule_workspace(request, *, action=None, query=None):
     dashboard = request.server.root_view
     rules = request.server.rules
 
-    def apply_config(content, version, verify_origins):
+    def apply_config(content, version, commit):
         condition = manager.condition if manager else dashboard.condition
         with condition:
             if manager and manager.busy:
                 raise ValueError("実行中の処理が終わってから反映してください。")
             path = Path(config["config_path"])
-            updated = save_settings_file(path, content, version, manager=manager, verify_origins=verify_origins)
+            with execution_lock(config, "prepare"):
+                updated = save_settings_file(path, content, version, manager=manager, commit=commit)
             config.update(updated)
             if manager:
                 manager.start_pending()
@@ -84,7 +87,12 @@ def send_rule_workspace(request, *, action=None, query=None):
         status = 500 if isinstance(exc, OSError) and action and action.get("action") == "edit" else 409
         request.send_body(status, "text/plain; charset=utf-8", format_error(exc).encode())
     else:
-        request.send_body(200, "application/json", json.dumps(value, ensure_ascii=False).encode())
+        status = 200
+        if action and action.get("action") in {"preview", "apply"} and value.get("external_updated"):
+            status = 409
+            notice = "登録元が更新されたため、操作を保留しました。" + value["review_notice"]
+            value = {**value, "review_notice": notice, "error": notice}
+        request.send_body(status, "application/json", json.dumps(value, ensure_ascii=False).encode())
 
 
 def send_settings(request) -> None:

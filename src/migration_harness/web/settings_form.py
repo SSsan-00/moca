@@ -15,7 +15,7 @@ from ..config import (
 
 
 _TABLE_FIELDS = {
-    "project": ("root", "worktree_root", "run_root", "base_ref", "max_context_chars"),
+    "project": ("root", "worktree_root", "run_root", "base_ref", "max_context_chars", "rule_root"),
     "build": ("project",),
     "checker": ("command", "max_repair_attempts"),
     "junie": ("max_steps", "model", "effort", "warn_input_bytes", "max_input_bytes", "log_language",

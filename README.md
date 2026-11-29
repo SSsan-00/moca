@@ -89,8 +89,9 @@ Junie を起動する際の指示と同梱ガイドラインの容量は、`[jun
 
 | 設定 | 相対パスの基準・制約 |
 | --- | --- |
-| `project.root`、`project.worktree_root`、`project.run_root`、`diff_viewer.anchor_reference` | 設定ファイルがあるディレクトリ。 |
-| `source`、移行ルール、参考実装、`units.inputs`、`diff_viewer.html`、仮C#のコピー元 | アプリルート。アプリ外の絶対パスも読み取れます。 |
+| `project.root`、`project.worktree_root`、`project.run_root`、`project.rule_root`、`diff_viewer.anchor_reference` | 設定ファイルがあるディレクトリ。 |
+| `[[project.migration_rules]]` の `path` | `project.rule_root`。空欄または省略時はアプリルート。絶対パスも指定できます。 |
+| `source`、参考実装、`units.inputs`、`diff_viewer.html`、仮C#のコピー元 | アプリルート。アプリ外の絶対パスも読み取れます。 |
 | `target` / `targets`、`build.project`、仮C#のコピー先 | アプリルート。絶対パスもアプリリポジトリ内に限ります。worktree内のパスへ正規化し、元のリポジトリには書き込みません。 |
 
 スクリプトやチェッカーの通常のコマンド引数は、実行工程の作業ディレクトリが基準です。仮C#取り込みの `@copy-migration-draft` は上表に従います。
