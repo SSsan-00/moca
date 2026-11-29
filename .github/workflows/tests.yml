@@ -43,6 +43,12 @@ jobs:
         run: python tests/run_shard.py conversation-editor --timings
       - if: matrix.suite == 'remaining'
         run: python -m unittest discover -s .github/codex -v
+      - if: matrix.suite == 'remaining' && matrix.python == '3.13'
+        name: Check opt-in performance probes against known timings (no browser)
+        run: |
+          python -m unittest discover -s evaluations/dashboard-sse -p "test_*.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test evaluations/dashboard-sse/latency-page.test.mjs evaluations/dashboard-sse/editor_probe.test.mjs
 
   windows-regression:
     name: regression (windows-latest, ${{ matrix.python }})

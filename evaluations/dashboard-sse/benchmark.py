@@ -27,7 +27,8 @@ from migration_harness.web import dashboard, dashboard_settings
 
 
 class Workload:
-    def __init__(self, config):
+    def __init__(self, config, *, runs=5, make_view=dashboard.Dashboard, pace=lambda _: time.sleep(.012),
+                 detail_copies=32, repeat_mix=False):
         self.config = config
         self.views = {}
         self.conversations = SimpleNamespace(preparation_replies=lambda *_: [])
@@ -35,14 +36,17 @@ class Workload:
         self.reconnects = []
         self.requests = Counter()
         self.lock = Lock()
-        self.ids = [str(UUID(int=index)) for index in range(1, 6)]
+        self.pace = pace
+        self.detail_copies = detail_copies
+        self.repeat_mix = repeat_mix
+        self.ids = [str(UUID(int=index)) for index in range(1, runs + 1)]
         for index, run_id in enumerate(self.ids, 1):
             run = Path(config["run_root"]) / run_id
             tree = Path(config["worktree_root"]) / run_id
             run.mkdir(parents=True)
             tree.mkdir(parents=True)
             (tree / "Page.cs").write_text(f"class Bench{index} {{}}\n", encoding="utf-8")
-            view = self.views[run_id] = dashboard.Dashboard()
+            view = self.views[run_id] = make_view()
             record = {
                 "run_id": run_id, "unit_id": f"unit-{index}", "targets": ["Page.cs"], "target": "Page.cs",
                 "project_root": config["project_root"], "worktree_path": str(tree),
@@ -64,21 +68,27 @@ class Workload:
             # The state changes are not coalesced. All important events belong to each Run.
             base = view.state
             for number in range(start, start + count):
+                step = (number - start) % 64 + 1 if self.repeat_mix else number
                 activity = {"sequence": number, "kind": "command", "at": 1_700_000_000 + number,
-                            "message": f"log {base['unit_id']} {number:03d}", "detail": "詳細ログ " * 32}
+                            "message": f"log {base['unit_id']} {number:03d}", "detail": "詳細ログ " * self.detail_copies}
                 state = {**base, "activity": activity, "observed_at": activity["at"]}
-                if number in {17, 39, 71}:
-                    state.update(current_capsule={17: 4, 39: 5, 71: 6}[number], completed_capsules={17: 3, 39: 4, 71: 5}[number])
+                if self.repeat_mix and step == 11:
+                    activity["kind"] = "heartbeat"
+                if self.repeat_mix and step == 23:
+                    state["token_usage"] = {"input_tokens": number, "output_tokens": 1}
                     base = state
-                if number == 59:
+                if step in {17, 39, 71}:
+                    state.update(current_capsule={17: 4, 39: 5, 71: 6}[step], completed_capsules={17: 3, 39: 4, 71: 5}[step])
+                    base = state
+                if step == 59:
                     state.update(stop_requested=True)
                     base = state
-                if number == 60:
+                if step == 60:
                     state.update(stop_requested=False)
                     base = state
                 view.publish(state)
                 if number % 5 == 0:
-                    time.sleep(.012)
+                    self.pace(run_id)
             return run_id, view.revision
         with ThreadPoolExecutor(max_workers=5) as pool:
             return dict(pool.map(lambda item: push(*item), self.views.items()))
@@ -124,10 +134,10 @@ class Workload:
         return FixtureHandler
 
 
-def main(driver="browser.mjs", workload_type=Workload):
+def main(driver="browser.mjs", workload_type=Workload, *, argv=None, driver_args=(), timeout=70):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chrome", type=Path, default=Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     node = shutil.which("node")
     if not node or not args.chrome.is_file():
         parser.error("Node.js 22+ and Chrome (or --chrome) must already be installed")
@@ -160,8 +170,8 @@ def main(driver="browser.mjs", workload_type=Workload):
                 ):
                     result = run_browser([
                         node, str(HERE / driver), str(args.chrome), str(root / "chrome"),
-                        server.dashboard_url, *workload.ids[:2],
-                    ], timeout=70)
+                        server.dashboard_url, *workload.ids[:2], *driver_args,
+                    ], timeout=timeout)
             finally:
                 for run_view in workload.views.values():
                     with run_view.condition:
