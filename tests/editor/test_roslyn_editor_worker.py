@@ -102,6 +102,31 @@ class EditorSemanticWorkerTests(unittest.TestCase):
         with self.assertRaises(OSError):
             self.run_worker(b"closed")
 
+    def test_failed_thread_start_keeps_an_unconfirmed_process_for_retry(self):
+        timeout = subprocess.TimeoutExpired(self.command, 2)
+        failure = RuntimeError("thread could not start")
+        with patch.object(worker.threading.Thread, "start", side_effect=failure):
+            with patch.object(worker.subprocess, "Popen") as spawn:
+                process = spawn.return_value
+                process.poll.return_value = None
+                process.wait.side_effect = [timeout, timeout, 0]
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.run_worker(b"first")
+                helper = self.pool._helper
+                self.assertIsNotNone(helper)
+                self.assertIs(helper.process, process)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.run_worker(b"retry")
+                self.assertEqual(helper.requests.qsize(), 1)
+                self.pool.discard()
+                spawn.assert_called_once()
+                process.stdin.close.assert_called_once()
+                process.stdout.close.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError, "thread could not start"):
+                self.run_worker(b"another")
+            self.assertIsNone(self.pool._helper)
+        self.assertEqual(self.run_worker(b"recovered").stdout.split(b":", 1)[1], b"recovered\n")
+
     def test_close_aborts_active_request_and_concurrent_call_cannot_steal_reply(self):
         self.assertFalse(self.run_worker(b"warm").returncode)
         child = self.pool._helper.process

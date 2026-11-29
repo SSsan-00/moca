@@ -14,23 +14,15 @@ _RESPONSE_LIMIT = 128 * 1024
 class _Process:
     def __init__(self, command, environment):
         self.command = tuple(command)
+        self.requests = SimpleQueue()
+        self.count = 0
+        self.retiring = False
+        self.thread = threading.Thread(target=self._exchange, daemon=True)
         self.process = subprocess.Popen(
             [*command, "--semantic-stream"], cwd=Path(command[-1]).parent, env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        self.requests = SimpleQueue()
-        self.count = 0
-        self.retiring = False
-        self.thread = threading.Thread(target=self._exchange, daemon=True)
-        try:
-            self.thread.start()
-        except BaseException:
-            self.process.kill()
-            self.process.wait(timeout=2)
-            self.process.stdin.close()
-            self.process.stdout.close()
-            raise
 
     def _exchange(self):
         stdin, stdout = self.process.stdin, self.process.stdout
@@ -55,12 +47,14 @@ class _Process:
         return answer
 
     def close(self):
-        self.retiring = True
-        self.requests.put(None)
+        if not self.retiring:
+            self.retiring = True
+            self.requests.put(None)
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(timeout=2)
-        self.thread.join(timeout=2)
+        if self.thread.ident is not None:
+            self.thread.join(timeout=2)
         if not self.thread.is_alive():
             for pipe in (self.process.stdin, self.process.stdout):
                 with suppress(OSError):
@@ -108,6 +102,11 @@ class EditorSemanticWorker:
                 self._retire_locked()
             if self._helper is None:
                 self._helper = _Process(command, environment)
+                try:
+                    self._helper.thread.start()
+                except BaseException:
+                    self._retire_locked()
+                    raise
             helper = self._helper
             pending = helper.submit(payload)
             self._active = True
