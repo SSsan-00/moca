@@ -30,6 +30,7 @@ export function observeEditorReceipts(evaluate) {
         try {
           const response = await fetchReal(route, options);
           Object.assign(attempt, {phase: "headers", status: response.status, headers: performance.now()});
+          if (response.ok && observed.receiptGate) await observed.receiptGate;
           const result = response.ok ? await response.clone().json() : null;
           observed.saves.push({body, status: response.status, result});
           Object.assign(attempt, {phase: "receipt", finished: performance.now(),
@@ -165,7 +166,7 @@ export async function checkMergedEditorSave(options) {
 }
 `;
   const resetReads = text => wait(sourceEditor + "?.getValue() === " + JSON.stringify(text));
-  const prepare = async ({lost = false, conflict = false, reference = false} = {}) => {
+  const prepare = async ({lost = false, conflict = false, reference = false, holdReceipt = false} = {}) => {
     await fs.writeFile(file, example(1, 1));
     await resetReads(example(1, 1));
     const proposal = reference ? path.join(runPath, "reference-proposal-fixture") : agent;
@@ -180,7 +181,28 @@ export async function checkMergedEditorSave(options) {
     assert.equal(await fixture("queue"), 200);
     await set(example(2, 1));
     await evaluate(`editorReceipts.saves.length = editorReceipts.attempts.length = editorReceipts.polls.length = 0; editorReceipts.dropResponse = ${lost}`);
-    const first = await firstMergedEditorSave(options, save, {base: example(1, 1), draft: example(2, 1), lost, conflict, reference});
+    const saveAndCheckPending = async () => {
+      await evaluate("void (editorReceipts.receiptGate = new Promise(resolve => { editorReceipts.releaseReceipt = resolve; }))");
+      try {
+        await save();
+        await wait("editorReceipts.attempts[0]?.status !== undefined || editorReceipts.attempts[0]?.failure");
+        const attempt = await evaluate("editorReceipts.attempts[0]");
+        assert.equal(attempt.status, 200, "queued save sent real HTTP headers");
+        assert.equal(attempt.phase, "headers");
+        assert.equal(await evaluate("editorReceipts.saves.length"), 0, "no response delivered to the editor yet");
+        const queued = await get();
+        assert(queued.run_id === run && queued.target === target, "GET read another Run or target");
+        assert.equal(queued.edit?.status, "queued");
+        assert(queued.content === example(1, 1) && queued.edit?.content === example(2, 1),
+          "GET must show the queued draft separately from the original");
+        assert.equal(await evaluate(selector("editor-save") + ".disabled"), true, "save remains in flight");
+      } finally {
+        await evaluate("editorReceipts.releaseReceipt(); delete editorReceipts.receiptGate; delete editorReceipts.releaseReceipt;");
+      }
+    };
+    const first = await firstMergedEditorSave(options, holdReceipt ? saveAndCheckPending : save,
+      {base: example(1, 1), draft: example(2, 1), lost, conflict, reference});
+    if (holdReceipt) console.log("Browser editor: real queue visible through GET before the held save receipt reaches the UI");
     if (!lost) await wait(status + ".includes('ファイルへ反映待ち')");
     else await wait(selector("editor-error") + ".textContent.includes('dropped successful')");
     await set(example(3, conflict ? 3 : 1));
@@ -190,7 +212,7 @@ export async function checkMergedEditorSave(options) {
   };
   await observeEditorReceipts(evaluate);
   try {
-    for (const variant of [{}, {lost: true}, {reference: true}]) {
+    for (const variant of [{holdReceipt: true}, {lost: true}, {reference: true}]) {
       const first = await prepare(variant);
       await wait(`editorReceipts.polls.some(data => data.content === ${JSON.stringify(example(2, 2))})`);
       await wait("!" + selector("editor-update") + ".hidden");
