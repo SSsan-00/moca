@@ -86,3 +86,23 @@ test("a held real response is not observed or delivered until the receipt gate i
   assert.equal((await pending).status, 200);
   assert.equal(await evaluate("editorReceipts.attempts[0].phase"), "receipt");
 });
+
+test("a receipt succeeds independently of a failed paint wait, recording both SSE states", async () => {
+  const probe = await browserProbe(success);
+  await probe.evaluate('snapshot = {run_id: "fixture-run", ready: true}; dashboardRevision = 4; connected = true');
+  await assert.rejects(firstMergedEditorSave(probe, () => probe.save(), {
+    base, draft, async waitForPaint() {
+      await probe.evaluate('snapshot.ready = false; dashboardRevision = 5');
+      await probe.wait("false");
+    },
+  }), error => {
+    const detail = JSON.parse(error.message.split("Initial editor save: ")[1]);
+    assert.equal(detail.phase, "wait-paint");
+    assert.deepEqual(detail.before.sse, {run, ready: true, revision: 4, connected: true});
+    assert.deepEqual(detail.controls.sse, {run, ready: false, revision: 5, connected: true});
+    assert.equal(detail.attempts[0].phase, "receipt");
+    assert.equal(detail.attempts[0].status, 200);
+    assert(!error.message.includes(draft.trim()));
+    return true;
+  });
+});

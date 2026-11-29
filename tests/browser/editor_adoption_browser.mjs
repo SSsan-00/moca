@@ -63,22 +63,31 @@ export function observeEditorReceipts(evaluate) {
   }.toString() + ")()");
 }
 
-export async function firstMergedEditorSave({evaluate, wait, run}, save, {base, draft, lost, conflict, reference}) {
+export async function firstMergedEditorSave({evaluate, wait, run}, save, {base, draft, lost, conflict, reference, waitForPaint}) {
   const controls = `({disabled: ${selector("editor-save")}?.disabled,
-    status: ${status}, errorShown: Boolean(${selector("editor-error")}?.textContent)})`;
+    status: ${status}, errorShown: Boolean(${selector("editor-error")}?.textContent),
+    sse: typeof snapshot === "undefined" ? null : {run: snapshot?.run_id, ready: snapshot?.ready,
+      revision: dashboardRevision, connected}})`;
   const before = await evaluate(controls);
+  let phase = "submit";
   try {
     await save();
+    phase = "wait-receipt";
     await wait("editorReceipts.saves.length > 0 || editorReceipts.attempts.some(attempt => attempt.failure)");
+    phase = "check-receipt";
     const first = await evaluate("editorReceipts.saves[0]");
     assert.equal(first?.status, 200, "initial editor save HTTP status");
     assert(first.body.run_id === run && first.body.target === target, "initial editor save used another Run or target");
     assert(first.body.base === base && first.body.content === draft, "initial editor save sent the wrong base or draft");
     assert(first.result?.edit?.status === "queued", "initial editor save did not queue the draft");
+    if (waitForPaint) {
+      phase = "wait-paint";
+      await waitForPaint();
+    }
     return first;
   } catch (error) {
     const observed = await evaluate(`({controls: ${controls}, attempts: editorReceipts.attempts, lastPoll: editorReceipts.lastPoll})`);
-    throw new Error(`${error.message}\nInitial editor save: ${JSON.stringify({run, target, lost, conflict, reference, before, ...observed})}`);
+    throw new Error(`${error.message}\nInitial editor save: ${JSON.stringify({run, target, lost, conflict, reference, phase, before, ...observed})}`);
   }
 }
 
@@ -200,11 +209,11 @@ export async function checkMergedEditorSave(options) {
         await evaluate("editorReceipts.releaseReceipt(); delete editorReceipts.receiptGate; delete editorReceipts.releaseReceipt;");
       }
     };
+    const waitForPaint = () => wait(lost ? selector("editor-error") + ".textContent.includes('dropped successful')"
+      : status + ".includes('ファイルへ反映待ち')");
     const first = await firstMergedEditorSave(options, holdReceipt ? saveAndCheckPending : save,
-      {base: example(1, 1), draft: example(2, 1), lost, conflict, reference});
+      {base: example(1, 1), draft: example(2, 1), lost, conflict, reference, waitForPaint});
     if (holdReceipt) console.log("Browser editor: real queue visible through GET before the held save receipt reaches the UI");
-    if (!lost) await wait(status + ".includes('ファイルへ反映待ち')");
-    else await wait(selector("editor-error") + ".textContent.includes('dropped successful')");
     await set(example(3, conflict ? 3 : 1));
     await fs.writeFile(path.join(proposal, target), example(1, 2));
     assert.equal(await fixture(reference ? "refresh-reference" : "merge"), 200);
