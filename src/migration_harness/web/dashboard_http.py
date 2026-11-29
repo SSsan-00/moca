@@ -44,10 +44,44 @@ class DashboardServer(ThreadingHTTPServer):
             super().server_close()
 
 
-POST_ROUTES = frozenset({
-    "control", "comparison", "settings", "build-response", "editor", "roslyn-diagnostics",
-    "prompts", "rule-workspace", "junie-requests", "recovery-plan",
-})
+GET_ROUTES = {
+    "editor": dashboard_editor.send_editor,
+    "editor-php": dashboard_editor.send_editor_php,
+    "prompts": dashboard_editor.send_prompts,
+    "recovery": dashboard_runs.send_recovery_status,
+    "recovery-plan": dashboard_runs.send_recovery_plan,
+    "recovery-file": dashboard_runs.send_recovery_file,
+    "resume-plan": dashboard_runs.send_resume_plan,
+    "junie-thoughts": dashboard_runs.send_junie_thoughts,
+    "workspace": dashboard_runs.send_workspace,
+    "run-model": dashboard_runs.send_run_model,
+    "checker-output": dashboard_runs.send_checker_output,
+    "build-review": dashboard_runs.send_build_review,
+    "migration-ledger": dashboard_runs.send_ledger,
+    "settings": dashboard_settings.send_settings,
+    "junie-models": dashboard_settings.send_models,
+}
+
+
+def answer_junie_request(request, action):
+    if answer_pending(request.server.root_view, request.server.manager, action):
+        request.send_body(202, "application/json", b"{}")
+    else:
+        request.send_error(409)
+
+
+POST_ROUTES = {
+    "control": dashboard_runs.post_control,
+    "build-response": dashboard_runs.post_control,
+    "recovery-plan": dashboard_runs.save_recovery_plan,
+    "comparison": dashboard_comparison.create_comparison,
+    "settings": dashboard_settings.save_settings,
+    "rule-workspace": dashboard_settings.send_rule_workspace,
+    "editor": dashboard_editor.post_editor,
+    "roslyn-diagnostics": dashboard_editor.send_roslyn_diagnostics,
+    "prompts": dashboard_editor.send_prompts,
+    "junie-requests": answer_junie_request,
+}
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -149,43 +183,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
             else:
                 self.send_body(200, content_type, asset)
-        elif route == "editor":
-            dashboard_editor.send_editor(self)
-        elif route == "recovery":
-            dashboard_runs.send_recovery_status(self)
-        elif route == "recovery-plan":
-            dashboard_runs.send_recovery_plan(self)
-        elif route == "recovery-file":
-            dashboard_runs.send_recovery_file(self)
-        elif route == "resume-plan":
-            dashboard_runs.send_resume_plan(self)
-        elif route == "editor-php":
-            dashboard_editor.send_editor_php(self)
+        elif handler := GET_ROUTES.get(route):
+            handler(self)
         elif route == "events":
             self.send_events()
-        elif route == "junie-thoughts":
-            dashboard_runs.send_junie_thoughts(self)
-        elif route == "workspace":
-            dashboard_runs.send_workspace(self)
         elif route == "token-runs":
             dashboard_runs.send_workspace(self, include_usage=True)
         elif route == "rule-workspace":
             query = parse_qs(urlsplit(self.path).query)
             dashboard_settings.send_rule_workspace(self, query=query)
-        elif route == "settings":
-            dashboard_settings.send_settings(self)
-        elif route == "junie-models":
-            dashboard_settings.send_models(self)
-        elif route == "run-model":
-            dashboard_runs.send_run_model(self)
-        elif route == "prompts":
-            dashboard_editor.send_prompts(self)
-        elif route == "checker-output":
-            dashboard_runs.send_checker_output(self)
-        elif route == "build-review":
-            dashboard_runs.send_build_review(self)
-        elif route == "migration-ledger":
-            dashboard_runs.send_ledger(self)
         elif self.path.startswith(prefix + "review/"):
             dashboard_comparison.send_comparison(self)
         else:
@@ -221,11 +227,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
     def do_POST(self) -> None:
-        manager = self.server.manager
-        dashboard = self.server.root_view
         prefix = self.server.prefix
         route = self.path.removeprefix(prefix)
-        if not self.path.startswith(prefix) or route not in POST_ROUTES:
+        handler = POST_ROUTES.get(route)
+        if not self.path.startswith(prefix) or handler is None:
             if (self.path.partition("?")[0] == prefix + "editor-php"
                     and self.headers.get("Host") == self.expected_host
                     and self.headers.get("Origin") == "http://" + self.expected_host):
@@ -247,32 +252,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if route == "control" and action.get("action") in ("dry-run", "dry-run-cancel"):
             dashboard_settings.send_dry_run(self, action)
-            return
-        if route == "rule-workspace":
-            dashboard_settings.send_rule_workspace(self, action=action)
-            return
-        if route == "junie-requests":
-            if answer_pending(dashboard, manager, action):
-                self.send_body(202, "application/json", b"{}")
-            else:
-                self.send_error(409)
-            return
-        if not self.bind_post_view(route, action):
-            return
-        if route == "settings":
-            dashboard_settings.save_settings(self, action)
-        elif route == "editor":
-            dashboard_editor.post_editor(self, action)
-        elif route == "roslyn-diagnostics":
-            dashboard_editor.send_roslyn_diagnostics(self, action)
-        elif route == "prompts":
-            dashboard_editor.send_prompts(self, action)
-        elif route == "comparison":
-            dashboard_comparison.create_comparison(self, action)
-        elif route == "recovery-plan":
-            dashboard_runs.save_recovery_plan(self, action)
-        else:
-            dashboard_runs.post_control(self, action)
+        elif route in {"rule-workspace", "junie-requests"} or self.bind_post_view(route, action):
+            handler(self, action=action)
 
     def read_post_action(self, route: str) -> dict[str, Any]:
         """ルートごとの上限とJSONの共通条件を確認して本文を読む。"""
