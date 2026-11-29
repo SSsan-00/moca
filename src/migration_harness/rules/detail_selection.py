@@ -211,6 +211,8 @@ def review_detail_applicability(
             "A match does not require the target name. Select applicable and plausibly applicable details; "
             "exclude scopes clearly absent from the migration. If a relevant condition cannot be established, "
             "set applies to true and insufficient_context to true, and explain the missing evidence in reason. "
+            "An absent future build/checker diagnostic or ungenerated target is not proof that a plausible condition "
+            "is irrelevant. Distinguish these unknown future conditions from a rule's clearly unrelated scope. "
             "If you read rule text and use a specific passage as evidence, add optional rule_lines as "
             "[start, end], using one-based physical lines in that saved detail file. Omit it if no passage was read. "
             + result_instruction

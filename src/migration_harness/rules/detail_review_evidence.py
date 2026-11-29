@@ -14,7 +14,7 @@ from ..context.target_evidence import pinned_text_encoding
 _COPY_CHUNK_BYTES = 64 * 1024
 
 
-def _copy_and_count(source, target):
+def copy_and_count(source, target):
     sha = hashlib.sha256()
     lines, last_character = 0, "\n"
     with source.open("rb") as input_file, target.open("xb") as output_file:
@@ -50,7 +50,7 @@ def stage_review_evidence(review_root, capsule, manifest, pinned_context):
         source = safe_target(source_root, relative)
         target = safe_target(review_root, destination)
         target.parent.mkdir(parents=True, exist_ok=True)
-        actual_digest, lines = _copy_and_count(source, target)
+        actual_digest, lines = copy_and_count(source, target)
         if actual_digest != digest:
             raise ValueError(f"saved detail review evidence changed: {origin}")
         target.chmod(0o444)

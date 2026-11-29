@@ -74,7 +74,7 @@ def _run_prepared_with_junie(
         exit_code, completed = execute_migration_capsule(
             config, run_path, record, worktree_root, agent_root, relative_targets, agent_targets,
             index, result["capsule_count"], through_capsule, prompt, completion_path, completion_token,
-            boundary_digest, exit_code, manifest=manifest, verified_sources=verified_sources,
+            boundary_digest, exit_code, capsule=capsule, manifest=manifest, verified_sources=verified_sources,
             resuming=resuming and index == start_index,
         )
         if not completed:
@@ -82,7 +82,7 @@ def _run_prepared_with_junie(
 
     if through_capsule is None:
         finish_migration_followups(config, run_path, record, worktree_root, agent_root,
-                                    relative_targets, result["capsule_count"])
+                                    relative_targets, result["capsule_count"], capsule=capsule, manifest=manifest)
 
     if exit_code is None and record["completed_capsules"] != result["capsule_count"] and record["status"] != "editor_checkpoint":
         raise RuntimeError("context preparation produced no capsules")
