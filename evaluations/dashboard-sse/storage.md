@@ -15,7 +15,7 @@ python -B evaluations/dashboard-sse/manager_probe.py --parallel 5 --saved 1000 -
 - 同じ走査中でも、2件の検証の間に設定文字列が同一のまま共通rootのジャンクションを別ディレクトリへ向けられます。外向き通信なしの実NTFS回帰では、切替前だけ1件を受理し、切替後に検証した2件目を除外。次の照会では両方が除外され、いずれのrun.jsonも変更しませんでした。共通rootを1度だけ解決した値の無条件再利用は、この検証契約を保てません。
 - 並行保存・古い一覧結果優先の防止は [workspace list tests](../../tests/runs/test_workspace_list_cache.py)、保存中断と再起動は [Windows fault tests](../../tests/runs/test_windows_recovery_faults.py)・[editor recovery tests](../../tests/editor/test_editor_save_recovery.py) の既存回帰で検証します。未対応旧形式の補完や、重要状態の保存省略は対象外です。
 
-大規模反復はワークフロー `Dashboard SSE probe` の手動実行で `stored_run_io` を選びます。`expanded` は #351 のブラウザ側計測用で、通常PRの試験は保存5件のスモークだけです。
+大規模反復はワークフロー `Dashboard SSE probe` の手動実行で `stored_run_io` を選びます。`expanded` は #351 のブラウザ側計測用で、通常PRの試験は保存5件のスモークだけです。保存件数、1000件のfixtureと並列保存、計測ABBAは3つのrunnerに分け、比較は同一runnerの条件間だけで行います。各条件の完走データを個別に保存します。[先行の一括計測](https://github.com/SSsan-00/moca/actions/runs/46223938834)は25分の上限で打ち切られ、成果物を得られなかったため数値は採用していません。
 
 ## 5件スモーク
 

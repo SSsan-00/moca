@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        storage: [sizes, fixtures, overhead]
+        storage: ${{ fromJSON((inputs.stored_run_io && inputs.expanded && '["off","sizes","fixtures","overhead"]') || (inputs.stored_run_io && '["sizes","fixtures","overhead"]') || '["off"]') }}
     runs-on: windows-latest
     timeout-minutes: ${{ (inputs.expanded || matrix.storage != 'off') && 25 || 12 }}
     env:
