@@ -61,6 +61,8 @@ class DetailRecheckTests(SavedRunFixture):
         self.assertNotIn("OPERATOR_EXCLUDED_BODY", guideline)
         self.assertIn(".migration-materials/detail-recheck/index.json", command[-1])
         self.assertIn("is not evidence against applicability", command[-1])
+        self.assertIn("a concrete current requirement cannot be met without that excluded rule", command[-1])
+        self.assertIn("An excluded entry sharing the same topic is not a conflict", command[-1])
         index = {row["id"]: row for row in json.loads((self.detail_dir / "index.json").read_bytes())}
         self.assertEqual(set(index), {self.binding, self.ledger, self.excluded})
         self.assertEqual(index[self.binding]["description"], "診断後の引数束縛の照合")
