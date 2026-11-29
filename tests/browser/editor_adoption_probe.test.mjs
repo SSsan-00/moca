@@ -74,3 +74,15 @@ test("intentional response loss still records a real 200 separately from deliver
   assert.equal(await evaluate("editorReceipts.saves[0].status"), 200);
   assert.equal(await evaluate("editorReceipts.attempts[0].phase"), "fixture-dropped");
 });
+
+test("a held real response is not observed or delivered until the receipt gate is released", async () => {
+  const {evaluate, save} = await browserProbe(success);
+  await evaluate("void (editorReceipts.receiptGate = new Promise(resolve => { editorReceipts.releaseReceipt = resolve; }))");
+  const pending = save();
+  await new Promise(setImmediate);
+  assert.equal(await evaluate("editorReceipts.attempts[0].phase"), "headers");
+  assert.equal(await evaluate("editorReceipts.saves.length"), 0);
+  await evaluate("editorReceipts.releaseReceipt()");
+  assert.equal((await pending).status, 200);
+  assert.equal(await evaluate("editorReceipts.attempts[0].phase"), "receipt");
+});

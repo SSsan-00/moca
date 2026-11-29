@@ -1,0 +1,156 @@
+{
+  "baseline_revision": "1f8d3956b33767173f2860d48403083b3fedfbf9",
+  "continued_moca_revision": "1e84ba2b22ea4aabed15336085e780c748f22416",
+  "run_id": "d4f42bfc-049c-45f9-a950-5d4afb58e462",
+  "windows_sdk": "9.0.313",
+  "junie": "26.11.2 (4100.11)",
+  "junie_model": "gpt-6-luna",
+  "junie_effort": "medium",
+  "source_sha256": "8181a4f0e303df0bb97ac1a8d3b690ef26c9f1e2cfaa5fbc3d82187a8457ebd3",
+  "lineage": {
+    "matching_tracked_git_blobs": 213,
+    "pinned_rule_files": 200,
+    "capsules": 3,
+    "targets": 2,
+    "selected_detail_decisions": 10,
+    "reviewed_detail_decisions": 198,
+    "baseline_run_interrupted_after_seconds": 927.452
+  },
+  "post_merge_segments": [
+    {
+      "interval": "resume",
+      "windows_seconds": 1052.437,
+      "observed_native_tools": {
+        "read/completed": 80,
+        "search/completed": 41,
+        "edit/completed": 8,
+        "execute/failed": 14,
+        "execute/completed": 7,
+        "edit/in_progress": 1
+      },
+      "observed_junie_launches": 4,
+      "host_read_requests": 0,
+      "observed_host_same_range_repeats": 0,
+      "token_delta": {
+        "input": 4386456,
+        "output": 91304,
+        "cache_read": 3808228,
+        "cache_write": 479730,
+        "responses": 224,
+        "cost_usd": 0.16018109,
+        "ordinary_input": 98498
+      },
+      "decision": "unexpected_confirmation_product_state",
+      "ending_status": "checker_needs_review",
+      "dashboard_http": 202,
+      "number_of_checkpoints": 3,
+      "verified_trust_count": 1,
+      "additional_edit_grants": 0
+    },
+    {
+      "interval": "repair",
+      "windows_seconds": 153.974,
+      "observed_native_tools": {
+        "read/completed": 12,
+        "search/completed": 6,
+        "edit/in_progress": 1
+      },
+      "observed_junie_launches": 1,
+      "host_read_requests": 0,
+      "observed_host_same_range_repeats": 0,
+      "token_delta": {
+        "input": 198308,
+        "output": 5205,
+        "cache_read": 112568,
+        "cache_write": 74730,
+        "responses": 19,
+        "cost_usd": 0.01417043,
+        "ordinary_input": 11010
+      },
+      "decision": "unexpected_confirmation_product_state",
+      "ending_status": "checker_needs_review",
+      "dashboard_http": 202,
+      "number_of_checkpoints": 3,
+      "verified_trust_count": 1,
+      "additional_edit_grants": 0
+    },
+    {
+      "interval": "operator",
+      "windows_seconds": 204.857,
+      "observed_native_tools": {
+        "read/completed": 9,
+        "search/completed": 7,
+        "execute/failed": 1,
+        "execute/completed": 2,
+        "edit/in_progress": 1
+      },
+      "observed_junie_launches": 1,
+      "host_read_requests": 0,
+      "observed_host_same_range_repeats": 0,
+      "token_delta": {
+        "input": 430709,
+        "output": 12490,
+        "cache_read": 320722,
+        "cache_write": 89571,
+        "responses": 28,
+        "cost_usd": 0.024521145,
+        "ordinary_input": 20416
+      },
+      "decision": "unexpected_confirmation_product_state",
+      "ending_status": "checker_needs_review",
+      "dashboard_http": 202,
+      "number_of_checkpoints": 3,
+      "verified_trust_count": 1,
+      "additional_edit_grants": 0
+    }
+  ],
+  "post_merge_observed_wall_seconds_excluding_gaps": 1411.268,
+  "saved_result": {
+    "capsules": 3,
+    "total_capsules": 3,
+    "status": "checker_needs_review",
+    "build_exit_code": 0,
+    "independent_checker_exit": 1,
+    "changed_tracked_files": [
+      "Pages/Business/BusinessService.cs",
+      "Pages/Business/PolicyCatalog.cs"
+    ],
+    "diagnostics": [
+      "Original SQL structure missing or changed: INSERT INTO orders(tenant,id,customer,sku,quantity,amount,paid,state,note,policy) VALUES(:t,:o,:c,:s,:q,:a,0,:v,:n,:p)",
+      "Original SQL structure missing or changed: SELECT COALESCE(SUM(amount-paid),0) AS value FROM orders WHERE tenant=:t AND customer=:c AND state IN (:open,:partial)",
+      "Original SQL structure missing or changed: SELECT COUNT(*) AS count, COALESCE(SUM(amount-paid),0) AS due FROM orders WHERE tenant=:t AND customer=:c AND state NOT IN (:cancel,:refund)",
+      "Original SQL structure missing or changed: UPDATE orders SET paid=0,state=:s WHERE tenant=:t AND id=:o"
+    ],
+    "final_checker_diagnostic_count": 4,
+    "policy_fields": 416,
+    "sql_structures": 17,
+    "rejection_codes": 21,
+    "durable_operator_question": false,
+    "repair_history_length": 0,
+    "unapproved_zero_byte_operator_reports": 2,
+    "proposed_operator_question": {
+      "source": "unapproved native Junie tool edit for this run and repair token",
+      "question": "Pages/Business/BusinessService.cs の注文集計・注文作成・返金処理にある固定値 0 について、detail-009に従って :zero/:paid のSQLパラメーターとしてバインドしたままにしますか、それとも診断が求める原PHPどおりSQLリテラル 0 に戻しますか？",
+      "persisted_by_MoCA": false,
+      "dashboard_delivery_observed": false,
+      "answer_submitted": false
+    }
+  },
+  "not_measured": [
+    "behavioral equivalence",
+    "overall migration accuracy and rule adherence",
+    "native same-range rereads",
+    "API invoice amount",
+    "exact model API invocation count vs reported responses",
+    "20,000-line live E2E",
+    "mixed-language Razor/JavaScript E2E"
+  ],
+  "safety": {
+    "PHP_executed": false,
+    "migrated_assembly_executed": false,
+    "business_database_accessed": false,
+    "Brave": false,
+    "broad_tool_grants": false,
+    "checker_changed": false
+  }
+}

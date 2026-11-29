@@ -87,7 +87,7 @@ DETAILS = {
 }
 
 
-def create(*, sdk9=False):
+def create(*, sdk9=False, line_count=2_000):
     started = time.monotonic()
     root = Path(tempfile.mkdtemp(prefix="harness-business-")).resolve()
     app = root / "app"
@@ -96,7 +96,7 @@ def create(*, sdk9=False):
     def write(name, text):
         """評価用アプリの相対パスへUTF-8の本文を書く。"""
         (app / name).write_text(text, encoding="utf-8", newline="")
-    source, policies = generate_php()
+    source, policies = generate_php(line_count)
     write("legacy/business.php", source)
     write(".gitignore", "bin/\nobj/\nverification/last-check.json\n")
     framework = "net9.0" if sdk9 else "net10.0"
@@ -199,4 +199,6 @@ def create(*, sdk9=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk9", action="store_true", help="Use .NET 9 and a package-free DbConnection contract")
-    create(sdk9=parser.parse_args().sdk9)
+    parser.add_argument("--lines", type=int, choices=(2_000, 20_000), default=2_000)
+    args = parser.parse_args()
+    create(sdk9=args.sdk9, line_count=args.lines)

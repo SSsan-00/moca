@@ -15,7 +15,7 @@ from queue import Empty, Queue
 from threading import Condition, Thread
 from typing import Any
 
-from ..errors import format_error
+from ..errors import CheckerRepairBlocked, format_error
 from ..execution import ExecutionControl, control_scope
 from ..files import harness_asset
 from ..junie.junie_cli import dashboard_progress_style, unconfirmed_junie_stop
@@ -428,7 +428,13 @@ def execute_dashboard_action(view, config, action):
                                      + (f" 停止記録を保存できませんでした。{pending_save_error}" if pending_save_error else "")})
         else:
             view.failed(exc)
-            notice = run_notice(run_id, action["action"], view.state, failed=True)
+            question = result.get("operator_question") if result else None
+            awaiting_operator = (
+                unconfirmed_stop is None and isinstance(exc, CheckerRepairBlocked)
+                and exc.reason == "operator_confirmation" and result
+                and result["status"] == "checker_needs_review" and isinstance(question, str) and question.strip()
+            )
+            notice = run_notice(run_id, action["action"], view.state, failed=not awaiting_operator)
             if pending_save_error:
                 view.publish({**view.state, "message": view.state["message"] +
                               "\n保留中の指示の停止を保存できません。残存プロセスと保存先を確認してください。\n" +
