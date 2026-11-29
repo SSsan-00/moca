@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 from bisect import bisect_left
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -185,9 +186,13 @@ def pinned_span_verifier(run_path: Path, through: int | None = None):
     sources = {source["id"]: source for source in _catalog(manifest, through)}
     verified = {}
 
+    @cache
+    def line_coverage(source_id: str) -> list[tuple[int, int]]:
+        return _merged_line_ranges(sources[source_id]["ranges"])
+
     def source_sha256(source_id: str, start: int, end: int) -> str | None:
         source = sources.get(source_id)
-        if source is None or not 1 <= start <= end or not _covers(_merged_line_ranges(source["ranges"]), start, end):
+        if source is None or not 1 <= start <= end or not _covers(line_coverage(source_id), start, end):
             return None
         if source_id not in verified:
             try:

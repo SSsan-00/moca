@@ -167,13 +167,15 @@ class ContextEvidenceTests(unittest.TestCase):
             span["line"] == 4 for item in part["sources"] for span in item["character_slices"]
         ))
         expected = hashlib.sha256(data).hexdigest()
-        with patch.object(context_evidence, "read_pinned_php", wraps=context_evidence.read_pinned_php) as read:
+        with (patch.object(context_evidence, "read_pinned_php", wraps=context_evidence.read_pinned_php) as read,
+              patch.object(context_evidence, "_merged_line_ranges", wraps=context_evidence._merged_line_ranges) as merge):
             scoped = context_evidence.pinned_span_verifier(self.run, first_split)
             self.assertEqual(scoped("php-0001", 2, 3), expected)
             self.assertIsNone(scoped("php-0001", 2, 4))
             self.assertIsNone(scoped("php-9999", 2, 3))
             self.assertEqual(scoped("php-0001", 1, 2), expected)
             read.assert_called_once()
+            merge.assert_called_once()
         self.assertEqual(context_evidence.pinned_span_verifier(self.run)("php-0001", 2, 4), expected)
         (self.run / "capsule/php-sources/0001.php").write_bytes(b"tampered")
         self.assertIsNone(context_evidence.pinned_span_verifier(self.run)("php-0001", 2, 3))
