@@ -86,6 +86,14 @@ class CapsulePreparationTests(HarnessCase):
             self.assertIn("Use direct source and target reads", command[-1])
             self.assertIn("For long or repetitive data, use mechanical extraction and comparison", command[-1])
             self.assertIn("Use the supplied helper or a read-only one-liner instead of writing extraction scripts", command[-1])
+            self.assertIn(
+                "This record completes only the current capsule. Write it for a verified capsule even when later capsules remain.",
+                command[-1],
+            )
+            self.assertIn(
+                "Leave it absent while any required change or check for this capsule remains, including when blocked or at the step limit.",
+                command[-1],
+            )
             context = (completion.parent / ".migration-context.md").read_bytes().decode("utf-8")
             observed_lines.extend(re.findall(r"^ *([0-9]+) \| ([^\r\n]*)", context, re.MULTILINE))
             accumulated = "".join(p.read_bytes().decode("utf-8") for p in sorted(

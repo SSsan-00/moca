@@ -116,6 +116,14 @@ class JunieRequestTests(unittest.TestCase):
             self.assertEqual(deep_link.path, origin.path)
             self.assertEqual(parse_qs(deep_link.query), {"run": ["run-b"], "junie_operation": ["operation-run-b"],
                                                        "junie_request": [answer["request_id"]]})
+            self.views["run-b"].begin_operation("operation-replacement")
+            replacement = self.ask("run-b")
+            with self.assertRaises(HTTPError) as stale:
+                urlopen(Request(endpoint, json.dumps(answer).encode(), headers), timeout=3)
+            self.assertEqual(stale.exception.code, 409)
+            stale.exception.close()
+            self.assertFalse(replacement.done())
+            self.assertFalse(a.done())
             result_token = "R" * 32
             server.junie_notifications.links[result_token] = RunNotice("run-c", "build_failed", "failed")
             with urlopen(activation + result_token, timeout=3) as response:
