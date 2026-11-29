@@ -296,6 +296,7 @@ try {
   beginPhase("cross-Run Junie checks");
   await evaluate(`(() => {
     const original = window.fetch;
+    window.fixturePermissionAnswers = [];
     window.fixturePermissionQueue = [
       {run_id: "different-run", unit_id: "Different unit", operation_id: "op-one", id: "one",
         title: "Junie の操作を確認", detail: "Read a file", options: [{id: "allow", label: "読む", kind: "allow_once"}]},
@@ -305,8 +306,17 @@ try {
     window.fetch = (endpoint, options) => {
       if (endpoint !== "junie-requests") return original(endpoint, options);
       if (options?.method === "POST") {
-        window.fixturePermissionAnswer = JSON.parse(options.body);
-        window.fixturePermissionQueue = window.fixturePermissionQueue.filter(row => row.id !== window.fixturePermissionAnswer.request_id);
+        const answer = JSON.parse(options.body);
+        window.fixturePermissionAnswers.push(answer);
+        if (window.fixturePermissionAnswers.length === 1) {
+          const [old, other] = window.fixturePermissionQueue;
+          window.fixturePermissionQueue = [
+            {...old, operation_id: "op-new", id: "replacement", detail: "Read the replacement file"},
+            other,
+          ];
+          return Promise.resolve(new Response(null, {status: 409}));
+        }
+        window.fixturePermissionQueue = window.fixturePermissionQueue.filter(row => row.id !== answer.request_id);
         return Promise.resolve(Response.json({}, {status: 202}));
       }
       return Promise.resolve(Response.json(window.fixturePermissionQueue));
@@ -326,12 +336,21 @@ try {
   assert.equal(await value(folders), "Shared\nExtra");
   await evaluate('document.querySelector("[aria-controls=junie-confirmation]").click()');
   await evaluate(`${juniePopup}.querySelector(".junie-choices button").click()`);
+  await wait(`${field("junie-confirmation-detail")}.textContent === "Read a file"`);
+  await evaluate(`(() => {
+    const button = ${juniePopup}.querySelector(".junie-choices button");
+    button.click();
+    button.click();
+  })()`);
+  await wait(`${juniePopup}.open && ${field("junie-confirmation-detail")}.textContent === "Read the replacement file"`);
+  const firstAnswer = {run_id: "different-run", operation_id: "op-one", request_id: "one", option_id: "allow"};
+  assert.deepEqual(await evaluate("window.fixturePermissionAnswers"), [firstAnswer]);
   await evaluate(`${juniePopup}.querySelector(".junie-choices button").click()`);
-  await wait(`window.fixturePermissionAnswer && !${juniePopup}.open`);
-  assert.deepEqual(await evaluate("window.fixturePermissionAnswer"), {
-    run_id: "different-run", operation_id: "op-one", request_id: "one", option_id: "allow",
-  });
-  console.log("Browser Junie checks: cross-Run queue, exact answer, active tab and editor selection retained");
+  await wait(`window.fixturePermissionAnswers.length === 2 && !${juniePopup}.open`);
+  assert.deepEqual(await evaluate("window.fixturePermissionAnswers"), [firstAnswer, {
+    run_id: "different-run", operation_id: "op-new", request_id: "replacement", option_id: "allow",
+  }]);
+  console.log("Browser Junie checks: active tab and selection retained, stale approval not forwarded, replacement requires another click");
   beginPhase("rule workspace preview and proposal editing");
   const rulePanel = field("workspace-rule-workspace");
   async function showRuleWorkspace() {
