@@ -467,6 +467,71 @@ class ContextHandoffTests(unittest.TestCase):
 
 
 class RepairMemoLifecycleTests(SavedRunFixture):
+    def test_editor_save_on_other_target_invalidates_memo_before_same_automatic_repair(self):
+        from threading import Condition
+        from types import SimpleNamespace
+        from migration_harness.files import sha256_file
+        from migration_harness.web.dashboard_editor import editor_payload
+
+        other = self.worktree / "Rules.cs"
+        original = "class Rules { const int HumanChoice = 11; }\n"
+        edited = original.replace("11", "29")
+        other.write_text(original, encoding="utf-8")
+        targets = (Path(self.target.name), Path(other.name))
+        self.set_fixture_targets(path.name for path in targets)
+        self.config["max_repair_attempts"] = 1
+        agent = self.run_path / "agent-workspace"
+        agent.mkdir()
+        diagnostic = "A Example.cs:1 warning: wrong price"
+        tentative = "Old automatic repair pending price note."
+        scope = repair_memo_scope("checker_repair", diagnostic, targets[:1], "", None, raw=False)
+        record = self.record()
+        output = self.run_path / "memo.json"
+        output.write_text(json.dumps([{
+            "kind": "pending", "note": tentative, "source_id": "php-0001", "start_line": 1, "end_line": 1,
+        }]), encoding="utf-8")
+        save_junie_memo(output, self.run_path, record, phase="checker_repair", repair_scope=scope)
+        memo, = record["junie_memos"]
+        self.save_record(record)
+        self.assertIn(tentative, handoff_prompt(self.run_path, self.worktree, targets, record, repair_scope=scope))
+
+        state = {"run_id": self.run_id, "ready": True}
+        view = SimpleNamespace(state=state, condition=Condition(), control=None)
+        saved = editor_payload(view, self.config, None, {}, state, self.run_id, {
+            "run_id": self.run_id, "kind": "save", "target": other.name, "base": original,
+            "content": edited, "save_id": "a" * 32, "base_version": sha256_file(other),
+        })
+        self.assertEqual(saved["accepted_save_id"], "a" * 32)
+        self.assertEqual(self.target.read_text(encoding="utf-8-sig"), "class Original {}\n")
+        self.assertNotEqual(memo["target_hashes"][other.name], sha256_file(other))
+
+        def junie(command, completion, token, agent_targets, **_):
+            repaired, = agent_targets
+            self.assertEqual(repaired.name, self.target.name)
+            self.assertEqual((agent / f"checker-findings-{token}.txt").read_text(encoding="utf-8").strip(), diagnostic)
+            self.assertEqual((agent / other.name).read_text(encoding="utf-8-sig"), edited)
+            self.assertIn(memo["id"], command[-1])
+            self.assertIn("IDs and source ranges only", command[-1])
+            self.assertNotIn(tentative, command[-1])
+            repaired.write_text("class Fixed {}\n", encoding="utf-8")
+            completion.write_text(token, encoding="utf-8")
+            return 0
+
+        build = ("dotnet", 0, b"build passed\n")
+        with (patch.object(junie_cli, "require_interactive_cli"),
+              patch.object(junie_cli, "run_interactive", side_effect=junie) as launch):
+            result = self.resume(build, ("fixture-checker", 1, (diagnostic + "\n").encode()),
+                                 build, ("fixture-checker", 0, b""))
+        launch.assert_called_once()
+        self.assertEqual(result["status"], "checker_succeeded")
+        self.assertEqual(self.target.read_text(encoding="utf-8-sig"), "class Fixed {}\n")
+        self.assertEqual(other.read_text(encoding="utf-8-sig"), edited)
+        reopened = self.record()
+        unresolved, = unresolved_junie_memos(self.run_path, self.worktree, targets, reopened)
+        self.assertEqual((unresolved["id"], unresolved["state"]), (memo["id"], "needs_review"))
+        self.assertEqual(reopened["verification"]["target_hashes"],
+                         {path.name: sha256_file(self.worktree / path) for path in targets})
+
     def test_repair_scope_survives_restart_and_rejects_new_diagnostics_on_identical_targets(self):
         record = self.record()
         record["repair_history"] = []
