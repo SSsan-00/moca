@@ -94,7 +94,12 @@ class DetailRecheckTests(SavedRunFixture):
         self.config["junie_pinned_reference_reads"] = True
         control = ExecutionControl(on_activity=lambda _: None, on_junie_request=lambda _: None)
         commands, _ = self.mock_commands(("dotnet", 0, b"ok"), ("check", 0, b""))
-        with commands, control_scope(control), patch.object(junie_cli, "run_interactive", side_effect=self.repair) as junie:
+
+        def repair_with_pinned_reads(*args, **kwargs):
+            self.assertIsNotNone(junie_cli.reference_read_scope.get())
+            return self.repair(*args, **kwargs)
+
+        with commands, control_scope(control), patch.object(junie_cli, "run_interactive", side_effect=repair_with_pinned_reads) as junie:
             result = workflow.resume_with_junie(self.config, self.run_id, checker_instruction="適切な空値の境界を使って")
         self.assertEqual(result["status"], "checker_succeeded")
         junie.assert_called_once()
