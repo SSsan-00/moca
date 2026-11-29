@@ -17,6 +17,11 @@ _RUN_A = "00000000-0000-4000-8000-000000000001"
 _RUN_B = "00000000-0000-4000-8000-000000000002"
 
 
+def queued_run(run_id, unit):
+    return {"run_id": run_id, "unit_id": unit, "action": "run", "operation_id": unit * 32,
+            "junie_model": None, "junie_effort": None}
+
+
 class SavedDashboardQueueValidationTests(TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -36,8 +41,7 @@ class SavedDashboardQueueValidationTests(TestCase):
                 "cancelled_conversations": {}, "blocked_conversations": {}}
 
     def test_current_queue_retains_ids_order_and_bytes_across_read_and_restore(self):
-        jobs = [{"run_id": run_id, "unit_id": unit, "action": "run", "operation_id": unit * 32}
-                for run_id, unit in ((_RUN_A, "a"), (_RUN_B, "b"))]
+        jobs = [queued_run(_RUN_A, "a"), queued_run(_RUN_B, "b")]
         data = json.dumps(self.document(*jobs), indent=4).encode()
         self.queue.write_bytes(data)
         temporary = self.queue.with_suffix(".tmp")
@@ -52,8 +56,8 @@ class SavedDashboardQueueValidationTests(TestCase):
         self.assertEqual(self.queue.read_bytes(), data)
 
     def test_started_job_is_fenced_and_an_independent_waiting_record_is_kept(self):
-        waiting = {"run_id": _RUN_B, "unit_id": "b", "action": "run", "operation_id": "a" * 32}
-        started = {"run_id": _RUN_A, "unit_id": "a", "action": "run", "running": True, "operation_id": "b" * 32}
+        waiting = queued_run(_RUN_B, "b")
+        started = {**queued_run(_RUN_A, "a"), "running": True}
         self.queue.write_text(json.dumps(self.document(started, waiting)), encoding="utf-8")
         manager = RunManager(self.config, Dashboard())
         self.addCleanup(manager.close)
@@ -66,7 +70,7 @@ class SavedDashboardQueueValidationTests(TestCase):
         self.assertIn(_RUN_A, saved["blocked_conversations"])
 
     def test_corrupt_queue_is_rejected_before_restore_without_writing_or_retaining_lock(self):
-        job = {"run_id": _RUN_A, "unit_id": "a", "action": "run", "operation_id": "a" * 32}
+        job = queued_run(_RUN_A, "a")
         root = self.document(job)
         bad = (
             b'{"jobs": ',
@@ -87,14 +91,11 @@ class SavedDashboardQueueValidationTests(TestCase):
             {**root, "jobs": [{**job, "running": 0}]},
             {**root, "jobs": [{**job, "operation_id": "typo"}]},
             {**root, "jobs": [{**job, "action": "retired-operation"}]},
-            {**root, "jobs": [{**job, "junie_model": "model-a"}]},
-            {**root, "jobs": [{**job, "junie_model": None, "junie_effort": "high"}]},
-            {**root, "jobs": [{**job, "junie_model": "model-a", "junie_effort": "typo"}]},
             {**root, "jobs": [{**job, "action": "resume-run", "running": True, "junie_model": None, "junie_effort": None}]},
             {**root, "jobs": [job, {**job, "unit_id": "b", "operation_id": "b" * 32}]},
             {**root, "jobs": [job, {**job, "run_id": _RUN_B, "operation_id": "b" * 32}]},
             {**root, "jobs": [{**job, "operation_id": "a" * 32},
-                              {"run_id": _RUN_B, "unit_id": "b", "action": "run", "operation_id": "a" * 32}]},
+                              {**queued_run(_RUN_B, "b"), "operation_id": "a" * 32}]},
         )
         for payload in bad:
             with self.subTest(payload=payload):
@@ -104,6 +105,48 @@ class SavedDashboardQueueValidationTests(TestCase):
                     RunManager(self.config, Dashboard())
                 launch.assert_not_called()
                 self.assertEqual(self.queue.read_bytes(), data)
+                with execution_lock(self.config, "dashboard"):
+                    pass
+
+    def test_changed_defaults_cannot_repair_a_bad_saved_selection_or_start_other_jobs(self):
+        manager = RunManager({**self.config, "junie_model": "model-a", "junie_effort": "high"}, Dashboard())
+        try:
+            manager.limit = 0
+            first, bad_id = manager.submit({"action": "run", "unit_ids": ["a", "b"]})["run_ids"]
+        finally:
+            manager.close()
+        valid = json.loads(self.queue.read_bytes())
+        bad = valid["jobs"][1]
+        preserved = self.queue.with_suffix(".tmp")
+        preserved.write_bytes(b"partial write")
+        run = self.queue.parent / first
+        run.mkdir()
+        original = run / "run.json"
+        original.write_bytes(b"existing run")
+        for selection, running, field in (
+            ({}, False, "junie_model"), ({}, True, "junie_effort"),
+            ({"junie_model": None}, False, "junie_effort"),
+            ({"junie_effort": None}, False, "junie_model"),
+            ({"junie_model": None, "junie_effort": "high"}, False, "推論"),
+            ({"junie_model": 1, "junie_effort": None}, False, "モデル"),
+            ({"junie_model": "bad model", "junie_effort": None}, False, "モデル"),
+            ({"junie_model": "model-a", "junie_effort": False}, False, "推論"),
+            ({"junie_model": "model-a", "junie_effort": "typo"}, False, "推論"),
+        ):
+            with self.subTest(selection=selection, running=running):
+                invalid = {k: v for k, v in bad.items() if k not in {"junie_model", "junie_effort"}}
+                data = json.dumps({**valid, "jobs": [valid["jobs"][0], {**invalid, **selection, "running": running}]}).encode()
+                self.queue.write_bytes(data)
+                with patch.object(RunManager, "_prepare_saved_jobs") as prepare, self.assertRaises(ValueError) as error:
+                    RunManager({**self.config, "junie_model": "model-b", "junie_effort": "low"}, Dashboard())
+                for detail in (self.queue.name, bad_id, field):
+                    self.assertIn(detail, str(error.exception))
+                prepare.assert_not_called()
+                self.assertEqual(self.queue.read_bytes(), data)
+                self.assertEqual(preserved.read_bytes(), b"partial write")
+                self.assertEqual(original.read_bytes(), b"existing run")
+                self.assertFalse((self.queue.parent / bad_id).exists())
+                self.assertFalse(Path(self.config["worktree_root"]).exists())
                 with execution_lock(self.config, "dashboard"):
                     pass
 

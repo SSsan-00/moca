@@ -34,6 +34,16 @@ def _saved_operation_id(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
 
+def _queued_run_model_options(job):
+    try:
+        return saved_run_model_options(job)
+    except ValueError as exc:
+        raise ValueError(
+            f"dashboard-queue.json: Run {job['run_id']} の待機を開始できません。{exc} "
+            "元の記録を退避し、設定を確認して新しいRunに引き継いでください。"
+        ) from exc
+
+
 def _validate_waiting_operation(job):
     action = job["action"]
     if action == "conversation" and not _saved_operation_id(job.get("conversation_id")):
@@ -176,10 +186,10 @@ class RunManager:
             validate_run_id(run_id)
             if action not in _QUEUED_ACTIONS:
                 raise ValueError(f"dashboard-queue.json に未対応の操作があります: {action}")
-            if "junie_model" in job or "junie_effort" in job:
-                if action != "run":
-                    raise ValueError("準備済みのRunのモデルは実行記録から取得します。")
-                saved_run_model_options(job)
+            if action == "run":
+                _queued_run_model_options(job)
+            elif "junie_model" in job or "junie_effort" in job:
+                raise ValueError("準備済みのRunのモデルは実行記録から取得します。")
             if run_id in runs or unit in units:
                 raise ValueError("保存済みの実行待ち一覧でRunまたは移行単位が重複しています。")
             if unit not in allowed_units:
@@ -364,6 +374,7 @@ class RunManager:
             reply.set_exception(ValueError("待機中のアンカー生成を取り消しました。"))
         if identifier:
             self.conversations.wake.set()
+        self.start_pending()
         return {"run_id": run_id}
 
     def hide_run(self, run_id):
@@ -461,9 +472,18 @@ class RunManager:
             while self.pending and len(self.workers) < self.limit and not self.closing:
                 run_id = self.pending[0]
                 job = self.jobs[run_id]
-                job["config"] = copy.deepcopy(self.config)
-                if job["action"] == "run" and "junie_model" in job:
-                    job["config"].update(junie_model=job["junie_model"], junie_effort=job["junie_effort"])
+                view = self.views[run_id]
+                config = copy.deepcopy(self.config)
+                if job["action"] == "run":
+                    try:
+                        options = _queued_run_model_options(job)
+                    except ValueError as exc:
+                        message = f"{exc} 後続の待機を開始するには、この待機を取り消してください。"
+                        if view.state.get("message") != message:
+                            view.publish({**view.state, "status": "queue_blocked", "message": message})
+                        return
+                    config.update(junie_model=options["model"], junie_effort=options["effort"])
+                job["config"] = config
                 job["running"] = True
                 try:
                     self.persist()
@@ -473,7 +493,6 @@ class RunManager:
                     self._defer_queue_retry()
                     return
                 self.pending.popleft()
-                view = self.views[run_id]
                 view.publish({**view.state, "queued": False})
                 view.begin_operation(job["operation_id"])
                 thread = Thread(target=self.execute, args=(run_id,), daemon=True, name=f"migration-{run_id[:8]}")

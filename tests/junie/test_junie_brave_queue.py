@@ -148,7 +148,8 @@ class JunieBraveQueueTests(SavedRunFixture):
         ordinary = [job for job in queue["jobs"] if job["run_id"] in (normal, other)]
         tampered = str(uuid.uuid4())
         queue["jobs"].append({"action": "run", "run_id": tampered, "unit_id": "three",
-                              "operation_id": uuid.uuid4().hex, "junie_brave": True})
+                              "operation_id": uuid.uuid4().hex, "junie_brave": True,
+                              "junie_model": None, "junie_effort": None})
         self.manager.close()
         self.manager.queue_path.write_text(json.dumps(queue), encoding="utf-8")
 
