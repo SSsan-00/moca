@@ -108,3 +108,30 @@ python -m unittest discover -s tests -t . -p "test_run_state_*.py" -v
 python -m unittest discover -s tests -t . -p "test_windows_recovery_faults.py" -v
 python -m tests.quality.test_workflow_mutations --full
 ```
+
+## 待機Runのモデル・推論力の保持（#361）
+
+`QUEUE-SETTINGS` は `QUEUE-IDENTITY` と別に、新規Run 1件・実行枠1つを探索する。現在設定はモデルA/B、推論力high/low、両方の明示 `null`、モデル指定・推論力 `null` の計7組。待機記録に限り、両キー欠損、片側欠損、モデルなし・推論力ありの不正な組を区別する。`registered` は登録時設定を照合するためのモデル上の記憶で、製品の新しい保存項目ではない。保存記録、復元済みのメモリ、開始印保存時の設定、起動時の設定を分ける。
+
+正常モデルは **1,085状態・10,633遷移**（Windows / Python 3.13で約0.3秒）。探索上限は5,000状態・2秒、既存モデルの集計には加えない。7×7の登録時設定と現在設定について、設定変更なしも含め、再起動なし・設定変更前後の再起動・再復元、開始印保存失敗後の正常起動を確かめる。拒否後に一切進めないモデルを合格としないため、正常起動と待機取消も検査する。
+
+`SETTINGS-ACCEPT-SNAPSHOT` は登録時の選択を固定し、`SETTINGS-CHANGE-ISOLATION` は設定変更が待機や実行中の選択を変えないことを検査する。開始印が保存できなければ待機のまま（`SETTINGS-MARK-FAILURE`）、待機取消で未起動の記録を取り除く（`SETTINGS-CANCEL`）。
+
+次の陰性対照は**モデルの誤った遷移**を検出するもので、製品不具合の再現ではない。初期値は `A/high`。`accept` は永続化まで成功、`mark` は開始印の保存成功、`shutdown` は停止中の保存データの異常を表現するための遷移。
+
+| 検出する誤り | 条件ID | 最短経路 |
+| --- | --- | --- |
+| 現在値で復元 | `SETTINGS-RESTORE-SNAPSHOT` | `accept → set B/low → restart` |
+| 開始印保存時に現在値を採用（両方・モデルのみ・推論力のみ） | `SETTINGS-DISPATCH-SNAPSHOT` | `accept → set B/low → mark` |
+| 開始印保存時に明示nullを補完（両方・推論力のみ） | `SETTINGS-DISPATCH-SNAPSHOT` | `set null/null` または `set A/null` の後に `accept → set A/high → mark` |
+| 復元で明示nullを補完 | `SETTINGS-RESTORE-SNAPSHOT` | `set null/null → accept → set A/high → restart` |
+| 不正な保存記録を現在値で補完（4ケース） | `SETTINGS-REFUSE-SAVED` | `accept → shutdown → damage disk … → restart`。`…` は `missing both`、`missing model`、`missing effort`、`invalid pair` |
+| 復元拒否時に保存記録を書換え | `SETTINGS-PRESERVE-DISK` | `accept → shutdown → damage disk missing model → restart` |
+| 起動直前に不正なメモリ記録を補完（4ケース） | `SETTINGS-REFUSE-DISPATCH` | `accept → damage memory … → mark`。`…` は保存記録と同じ4種 |
+| 開始印保存に失敗しても起動可能にする | `SETTINGS-MARK-FAILURE` | `accept → mark failure` |
+| 起動時に現在値を再取得 | `SETTINGS-LAUNCH-SNAPSHOT` | `accept → set B/low → mark → launch` |
+| 開始印済みRunを再投入 | `SETTINGS-STARTED-FENCE` | `accept → mark → restart` |
+
+[実装トレース](../tests/runs/test_run_state_contract_traces.py) は隔離したGitプロジェクトで、本物の設定ファイル保存、`RunManager.submit()`、復元、開始印保存、ダッシュボードのRun実行を通す。待機JSON、メモリ、起動時設定、`run.json`、Junieへの `--model` / `--effort`（未指定なら引数なし）をモデルと比較し、意図的に現在値に置き換えた引数で比較が失敗することも確かめる。ダッシュボードは待機中の設定保存を許可しないため、同一プロセス内の設定差し替えはテストで制御し、再起動では実際に保存したTOMLを読み直す。不正記録の拒否、バイト単位の保存維持、起動なし、開始印の保存失敗と取消を確認する。既存のFIFO・後続の起動拒否・操作ID・準備済みRunのテストは引き続き別に検証する。
+
+Windows Python 3.11 / 3.13の `remaining` で、モデル3テストと実装トレース2テストの成功を必須とする。モデルからは複数Runの全組合せ、任意の有効設定への改変、OSレベルの停止、活性や公平性を保証しない。実装トレースでは外部Junie・ビルドを置き換え、実モデルの別名解決や応答は検証しない。今回、製品コード・保存形式・製品変異テストは変更しない。
