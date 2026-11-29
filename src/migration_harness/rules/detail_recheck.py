@@ -55,7 +55,11 @@ def detail_recheck_prompt(plan):
 
 
 def clear_detail_recheck(root):
+    if root.resolve() != root.parent.resolve() / root.name or root.is_symlink():
+        raise ValueError("unsafe detail recheck workspace")
     directory = safe_target(root, _INDEX).parent
+    if directory.resolve() != root.resolve() / _DIRECTORY:
+        raise ValueError("unsafe detail recheck directory")
     if not directory.exists():
         return
     names = list(directory.iterdir())

@@ -107,10 +107,14 @@ class DetailRecheckTests(SavedRunFixture):
         self.assertEqual(result["status"], "checker_succeeded")
         junie.assert_called_once()
         self.assertFalse(self.detail_dir.exists())
+        self.detail_dir.mkdir(parents=True)
+        (self.detail_dir / "index.json").write_text("stale interrupted index", encoding="utf-8")
+        (self.detail_dir / self.binding).write_text("stale detail body", encoding="utf-8")
         mock, _ = self.mock_commands(("dotnet", 0, b"ok"), ("check", 0, b""))
         with mock, patch.object(junie_cli, "run_interactive") as junie:
             workflow.resume_with_junie(self.config, self.run_id)
         junie.assert_not_called()
+        self.assertFalse(self.detail_dir.exists())
 
     def test_operator_exclusion_conflict_asks_without_adopting(self):
         question = "Rule operator exclusion conflicts with the requested boundary. Keep it excluded?"
