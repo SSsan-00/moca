@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 from ..context.capsules import load_capsule_manifest
 from ..files import safe_target
+from ..json_input import parse_unique_json
 from ..context.source_context import target_context_snapshot
 from ..runs.worktree_targets import target_hash
 from .verification_files import configured_verification_checker, has_verification_evidence, verification_files, verification_scripts
@@ -97,22 +98,13 @@ def checker_rule_context(run_path: Path, worktree: Path, record: dict) -> dict |
     }
 
 
-def _unique_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("checker rule receipt: duplicate JSON key")
-        result[key] = value
-    return result
-
-
 def parse_rule_receipt(
     data: bytes, request_id: str, rules: dict[str, dict],
 ) -> dict[str, dict]:
     """今回の依頼でルール全体を検査した明示結果だけを返す。"""
     if not data or len(data) > MAX_RECEIPT_BYTES:
         raise ValueError("checker rule receipt: invalid size")
-    document = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys)
+    document = parse_unique_json(data.decode("utf-8"), duplicate_message="checker rule receipt: duplicate JSON key")
     if (not isinstance(document, dict) or set(document) != {"schema", "request_id", "results"}
             or type(document["schema"]) is not int or document["schema"] != 1
             or document["request_id"] != request_id or not isinstance(document["results"], list)

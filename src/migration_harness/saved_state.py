@@ -1,15 +1,9 @@
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
-
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return result
+from .json_input import parse_unique_json
 
 
 def _reject_constant(value: str) -> None:
@@ -18,7 +12,7 @@ def _reject_constant(value: str) -> None:
 
 def saved_object(text: str, label: str) -> dict[str, Any]:
     try:
-        value = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+        value = parse_unique_json(text, duplicate_message="duplicate JSON key", parse_constant=_reject_constant)
     except (ValueError, RecursionError) as error:
         raise ValueError(f"{label} のJSONが壊れています。元の記録は変更していません。") from error
     if not isinstance(value, dict):

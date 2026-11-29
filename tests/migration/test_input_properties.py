@@ -5,15 +5,17 @@ import re
 import tempfile
 import tomllib
 import unittest
+from itertools import permutations
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from migration_harness.config import load_config
 from migration_harness.context import capsules
 from migration_harness.context.php_boundaries import PhpFunction, function_boundaries
-from migration_harness.junie import acp_session
+from migration_harness.junie import acp_session, reply_text
+from migration_harness.saved_state import saved_object
 from migration_harness.junie.junie_launch import JunieSessionError
-from migration_harness.verification import checker_output
+from migration_harness.verification import checker_advisory, checker_output, checker_rule_evidence
 
 
 _CASES = 6
@@ -36,6 +38,25 @@ def phrase(rng, count):
 class InputProperties(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def test_duplicate_json_keys_at_each_object_depth_keep_boundary_diagnostics(self):
+        for fields in permutations(('"a":1', '"b":2', r'"\u0061":3')):
+            body = "{" + ",".join(fields) + "}"
+            for depth in range(4):
+                with self.subTest(fields=fields, depth=depth):
+                    unique = body.replace(r'"\u0061"', '"c"')
+                    self.assertEqual(reply_text.load_unique_json(unique), json.loads(unique))
+                    self.assertEqual(saved_object(unique, "run"), json.loads(unique))
+                    with self.assertRaisesRegex(reply_text.DuplicateJsonKey, "^duplicate JSON key$"):
+                        reply_text.load_unique_json(body)
+                    with self.assertRaises(ValueError) as invalid:
+                        saved_object(body, "run")
+                    self.assertEqual(str(invalid.exception.__cause__), "duplicate JSON key")
+                    with self.assertRaisesRegex(ValueError, "^Duplicate JSON key$"):
+                        checker_advisory.parse_advisory(body, 1)
+                    with self.assertRaisesRegex(ValueError, "^checker rule receipt: duplicate JSON key$"):
+                        checker_rule_evidence.parse_rule_receipt(body.encode(), "request", {})
+                body = '{"a":[' + body + ',{"a":0}]}'
 
     def test_php_capsules_reconstruct_source_under_a_character_budget(self):
         encodings = (("utf-8", "utf-8"), ("utf-8-sig", "auto"), ("euc-jp", "euc-jp"))

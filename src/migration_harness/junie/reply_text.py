@@ -1,22 +1,14 @@
-import json
 import re
+
+from ..json_input import parse_unique_json
 
 
 class DuplicateJsonKey(ValueError):
     pass
 
 
-def _unique_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise DuplicateJsonKey("duplicate JSON key")
-        result[key] = value
-    return result
-
-
 def load_unique_json(text: str):
-    return json.loads(text, object_pairs_hook=_unique_keys)
+    return parse_unique_json(text, duplicate_error=DuplicateJsonKey, duplicate_message="duplicate JSON key")
 
 
 def unwrap_json_fence(text: str) -> str:

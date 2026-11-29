@@ -12,6 +12,7 @@ from ..junie import junie_cli
 from ..context.capsules import load_capsule_manifest
 from ..context.context_evidence import _catalog, _whole_line_assigned
 from ..files import safe_target
+from ..json_input import parse_unique_json
 
 
 _FILE_BYTES = 512 * 1024
@@ -210,7 +211,7 @@ def grounded_diagnostic(
         reply = checker_advisory.run_text_advisory(prompt, **(model_options or {}))
         if len(reply.encode("utf-8")) > checker_advisory.REPLY_LIMIT:
             raise ValueError("grounded diagnostic reply exceeds cap")
-        body = json.loads(reply, object_pairs_hook=checker_advisory._json_object)
+        body = parse_unique_json(reply)
         if not isinstance(body, dict) or body.keys() != {"citations"}:
             raise ValueError("unexpected grounded diagnostic response")
         if body["citations"] == []:
