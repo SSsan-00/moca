@@ -219,6 +219,15 @@ class MultipleTargetsTest(HarnessCase):
         with self.assertRaisesRegex(ValueError, "worktree targets changed"):
             self.resume(self.edit_with_junie())
 
+    def test_normal_exit_without_completion_record_does_not_verify_or_advance(self):
+        with patch.object(workflow, "_verify_worktree") as verify:
+            result = self.resume(self.edit_with_junie(complete=False))
+        verify.assert_not_called()
+        self.assertEqual((result["status"], result["completed_capsules"]), ("interrupted", 0))
+        record = self.record()
+        self.assertEqual(record["junie_exit_code"], 0)
+        self.assertIn("did not leave a valid completion record", record["error"])
+
     # 許可外の変更があれば、許可済みファイルも反映する前に停止することを検証する。
     def test_rejects_changes_to_unlisted_files_before_publishing_any_target(self):
         with self.assertRaisesRegex(ValueError, "outside the configured targets: 'unlisted[.]cs'"):

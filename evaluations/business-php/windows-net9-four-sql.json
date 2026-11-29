@@ -1,0 +1,84 @@
+{
+  "run_id": "d68a8004-284b-4b14-88ef-b9cef28ec26d",
+  "moca_revision": "c02e7547a761951c405c9dcd6ccfce82698493c4",
+  "os": "physical Windows",
+  "sdk": "9.0.313",
+  "junie": "26.11.2 (4100.11)",
+  "junie_model": "gpt-6-luna",
+  "junie_effort": "medium",
+  "source_sha256": "7f908675c7260bbcdde921fc3fb1832ba36378771a1989302ba6ade2cd2f2bae",
+  "clarified_rule_sha256": "ab721ca907d46c5062eb4eec222e03b70f4fdf7ed7ee6bb7d667e66bf7c7fd72",
+  "target_sha256": "c15def9c2488753693913dfce5c7acac558d6a32f1f9c418839da2dd13b96753",
+  "preflight": {
+    "verified_external_checker_not_in_app_or_agent_snapshot": true,
+    "blank_stock_findings": 7,
+    "blank_scoped_findings": 24,
+    "model_launched": false
+  },
+  "dashboard": {
+    "http": 202,
+    "ordinary_trust_once": true,
+    "brave": false,
+    "extra_permissions": 0,
+    "automatic_repairs": 0,
+    "completed_capsules": 1,
+    "context_capsules": 1,
+    "seconds": 227.023,
+    "product_status": "checker_needs_review",
+    "build_exit_code": 0,
+    "checker_exit_code": 1,
+    "stock_findings": [],
+    "scoped_findings": [
+      [
+        "PlaceOrder",
+        "wrong::n"
+      ]
+    ],
+    "timeout": false,
+    "residual_junie_process_count": 0
+  },
+  "original_dashboard_result_sha256": "90fd887038a0dae6b24204c972f90d2b75eb44c3147b380b2a95c2c0529cc838",
+  "standalone_rejudge": {
+    "release_build_exit_code": 0,
+    "warnings": 0,
+    "errors": 0,
+    "same_target_hash": true,
+    "diagnosis": "fixture checker falsely compared equivalent nullable note bindings by source spelling",
+    "scoped_findings": [],
+    "sql_structures": 4,
+    "expected_bindings": 20,
+    "equivalent_positive_controls": 2,
+    "negative_controls_detected": [
+      "wrong_null_empty_string",
+      "swapped_branches",
+      "different_nonnull_property",
+      "different_null_test"
+    ],
+    "original_run_record_changed": false
+  },
+  "junie_reported_usage": {
+    "ordinary_input": 4410,
+    "cache_read": 94969,
+    "cache_write": 29094,
+    "total_input": 128473,
+    "output": 4026,
+    "responses": 13,
+    "cost_usd": 0.00704044
+  },
+  "observed_native_tools": {
+    "read/completed": 3,
+    "search/completed": 2,
+    "edit/completed": 1
+  },
+  "host_read_requests": 0,
+  "measurement_limits": [
+    "Junie internal API invocation count",
+    "unobserved or repeated internal reads",
+    "invoiced cost",
+    "business or DB runtime equivalence",
+    "matched before/after improvement"
+  ],
+  "executed_php": false,
+  "executed_target_methods": false,
+  "accessed_db": false
+}

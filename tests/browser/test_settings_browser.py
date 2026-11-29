@@ -258,21 +258,27 @@ max_bytes = 9007199254740993 # preserve this value
             editor_posts = deque(maxlen=18)
             post_labels = {fixture_root + "editor": "editor POST", fixture_root + "fixture-editor-queue": "editor queue"}
 
+            def trace_editor(label, event):
+                with view.condition:
+                    state = view.state
+                    editor_posts.append((label, f"{event} run={state.get('run_id')} ready={state.get('ready')}"
+                                         f" revision={view.revision}", perf_counter()))
+
             class BrowserFixtureHandler(server.RequestHandlerClass):
                 def do_POST(self):
                     label = post_labels.get(self.path)
                     if label is None:
                         return allow_fixture_resume(self)
-                    editor_posts.append((label, f"entered ready={view.state.get('ready')}", perf_counter()))
+                    trace_editor(label, "entered")
                     try:
                         return allow_fixture_resume(self)
                     finally:
-                        editor_posts.append((label, "returned", perf_counter()))
+                        trace_editor(label, "returned")
 
                 def send_body(self, status, *args, **kwargs):
                     label = post_labels.get(self.path) if self.command == "POST" else None
                     if label is not None:
-                        editor_posts.append((label, f"HTTP {status}", perf_counter()))
+                        trace_editor(label, f"HTTP {status}")
                     return super().send_body(status, *args, **kwargs)
 
                 def do_GET(self):
