@@ -25,7 +25,7 @@ worktree_root = {json.dumps(str(root / "trees"))}
 run_root = {json.dumps(str(root / "runs"))}
 
 [[project.migration_rules]]
-path = "rules.md"
+path = "app/rules.md"
 usage = "required"
 
 [build]

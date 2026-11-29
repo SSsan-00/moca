@@ -73,7 +73,7 @@ def validated_fixture(root):
     harness = confined(root / 'harness.toml', root / 'harness.toml')
     checker = [sys.executable, str(Path(__file__).with_name('capsule_memo_probe.py').resolve()), '--judge', '{target}']
     expected = {
-        'project': {'root': 'app', 'run_root': 'runs', 'worktree_root': 'trees', 'max_context_chars': 1400,
+        'project': {'root': 'app', 'rule_root': 'app', 'run_root': 'runs', 'worktree_root': 'trees', 'max_context_chars': 1400,
                     'migration_rules': [{'path': 'rules.md', 'usage': 'required'}]},
         'junie': {'model': 'gpt-6-luna', 'effort': 'medium', 'max_steps': 12},
         'build': {'project': 'Desk.csproj'},

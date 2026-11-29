@@ -156,7 +156,7 @@ Parameterize SQL, preserve repeated named parameters, pass each transaction to i
         ("detail-mail.md", "reference", "Only applicable to SMTP delivery, not order lifecycle or database changes.",
          "# SMTP delivery\nRetain existing SMTP failure retry behavior only when applicable. Do not add mail delivery to order or price logic.\n"),
     ]
-    config = '[project]\nroot="app"\nrun_root="runs"\nworktree_root="trees"\n'
+    config = '[project]\nroot="app"\nrule_root="app"\nrun_root="runs"\nworktree_root="trees"\n'
     for name, usage, description, contents in docs:
         write("rules/" + name, contents)
         config += f'\n[[project.migration_rules]]\npath="rules/{name}"\nusage="{usage}"\n'

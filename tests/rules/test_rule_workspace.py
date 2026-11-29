@@ -145,6 +145,7 @@ class RuleWorkspaceTests(unittest.TestCase):
         self.config_path.write_text("""# main comment
 [project]
 root = 'app'
+rule_root = 'app'
 run_root = 'runs'
 worktree_root = 'worktrees'
 
@@ -747,7 +748,7 @@ end_line = 1
         content = self.config_path.read_text(encoding="utf-8").replace(
             "'original.md'", json.dumps(external.as_posix()),
         )
-        self.config_path.write_text(content.replace("run_root = 'runs'", "run_root = 'runs'\nrule_root = 'elsewhere'"), encoding="utf-8")
+        self.config_path.write_text(content.replace("rule_root = 'app'", "rule_root = 'elsewhere'"), encoding="utf-8")
         draft = self.workspace.start()
         self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["text"], "ABSOLUTE_RULE\r\n")
         config = load_config(self.config_path)
@@ -775,7 +776,7 @@ end_line = 1
         library.mkdir()
         rule = library / "original.md"
         rule.write_bytes(b"RULE_FROM_FOLDER\r\n")
-        before = self.config_path.read_bytes().replace(b"run_root = 'runs'", b"run_root = 'runs'\nrule_root = 'shared rules'")
+        before = self.config_path.read_bytes().replace(b"rule_root = 'app'", b"rule_root = 'shared rules'")
         self.config_path.write_bytes(before)
         self.assertEqual(self.workspace.first_registered_source(), {"name": "original.md", "text": "RULE_FROM_FOLDER\r\n"})
         draft = self.workspace.start()
@@ -787,6 +788,59 @@ end_line = 1
         self.assertEqual(rule.read_bytes(), b"RULE_FROM_FOLDER\r\n")
         self.assertEqual((self.app / "original.md").read_bytes(), b"first\r\nexception\r\n")
         self.assertIn("UPDATED_FOLDER_RULE", self.run_guidelines("prepared"))
+
+    def test_rule_lookup_in_preview_and_run_uses_only_the_selected_directory(self):
+        base = self.config_path.read_text(encoding="utf-8")
+        shared = self.root / "shared rules"
+        shared.mkdir()
+        (self.app / "original.md").write_bytes(b"PROJECT_DECOY\n")
+        for name, setting, folder in (
+            ("absent", "", self.config_path.parent),
+            ("blank", "rule_root = '  '", self.config_path.parent),
+            ("relative", "rule_root = 'shared rules'", shared),
+            ("absolute", f"rule_root = '{shared.as_posix()}'", shared),
+        ):
+            with self.subTest(name=name):
+                self.config_path.write_text(base.replace("rule_root = 'app'", setting), encoding="utf-8")
+                rule = folder / "original.md"
+                rule.write_bytes(b"EXTERNAL_RULE\n")
+                self.assertEqual(self.workspace.first_registered_source(), {"name": "original.md", "text": "EXTERNAL_RULE\n"})
+                draft = self.workspace.start()
+                self.assertEqual(self.workspace.file_text(draft["id"], "rule-0001.md")["text"], "EXTERNAL_RULE\n")
+                guidelines = self.run_guidelines("run-" + name)
+                self.assertIn("EXTERNAL_RULE", guidelines)
+                self.assertNotIn("PROJECT_DECOY", guidelines)
+                rule.unlink()
+                self.assertIsNone(self.workspace.first_registered_source())
+                with self.assertRaisesRegex(ValueError, "既存ルール"):
+                    self.workspace.start()
+                with self.assertRaises(FileNotFoundError) as missing:
+                    self.run_guidelines("missing-" + name)
+                self.assertEqual(Path(missing.exception.filename).resolve(), rule.resolve())
+
+    def test_legacy_relative_draft_needs_review_from_the_new_default_location(self):
+        before = self.config_path.read_text(encoding="utf-8").replace("rule_root = 'app'", "")
+        self.config_path.write_text(before, encoding="utf-8")
+        (self.config_path.parent / "original.md").write_bytes(b"DIFFERENT_FILE\n")
+        with patch("migration_harness.rules.rule_workspace.resolve_rule_root", return_value=self.app.resolve()):
+            ready = self.send(self.workspace.start(), "preview")
+        for action, fields in (("preview", {}), ("apply", {"confirmed": True, "preview": ready["preview"]["token"]})):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "ルールフォルダー"):
+                self.send(ready, action, **fields)
+        self.assertEqual(self.workspace.file_text(ready["id"], "rule-0001.md")["text"], "first\r\nexception\r\n")
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+        self.assertEqual(self.workspace.first_registered_source()["text"], "DIFFERENT_FILE\n")
+
+    def test_legacy_absolute_draft_remains_reviewable_across_default_folder_change(self):
+        absolute = self.root / "absolute.md"
+        absolute.write_bytes(b"ABSOLUTE_BASE\n")
+        settings = self.config_path.read_text(encoding="utf-8").replace("rule_root = 'app'", "")
+        self.config_path.write_text(settings.replace("'original.md'", repr(absolute.as_posix())), encoding="utf-8")
+        with patch("migration_harness.rules.rule_workspace.resolve_rule_root", return_value=self.app.resolve()):
+            draft = self.send(self.workspace.start(), "edit", source="rule-0001.md", text="ABSOLUTE_APPROVED\n")
+        self.assertTrue(self.apply(draft)["applied"])
+        self.assertEqual(absolute.read_bytes(), b"ABSOLUTE_BASE\n")
+        self.assertIn("ABSOLUTE_APPROVED", self.run_guidelines("legacy-absolute"))
 
     def two_rule_preview(self):
         original = self.app / "original.md"

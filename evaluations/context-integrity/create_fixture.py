@@ -48,7 +48,7 @@ subprocess.run(['git','init','-q',str(app)],check=True)
 for k,v in [('user.name','Harness validation'),('user.email','harness@example.invalid'),('commit.gpgsign','false')]: subprocess.run(['git','-C',str(app),'config',k,v],check=True)
 subprocess.run(['git','-C',str(app),'add','.'],check=True)
 subprocess.run(['git','-C',str(app),'commit','-qm','Fixture for rules and adjacent helpers'],check=True)
-config='[project]\nroot="app"\nrun_root="runs"\nworktree_root="trees"\nmax_context_chars=1000\n'
+config='[project]\nroot="app"\nrule_root="app"\nrun_root="runs"\nworktree_root="trees"\nmax_context_chars=1000\n'
 for i in range(1,5): config+=f'\n[[project.migration_rules]]\npath="rules/R{i}.md"\n'
 config+='\n[build]\nproject="Case.csproj"\n[checker]\ncommand='+json.dumps([sys.executable,'check.py'])+'\nmax_repair_attempts=2\n[scripts]\nafter_migration=['+json.dumps([sys.executable,'break.py'])+']\n'
 config+='\n[[units]]\nid="common-rules-context"\nsource="legacy/order"\nsource_encoding="utf-8"\ntarget="Pages/Orders/OrderPage.cs"\n'

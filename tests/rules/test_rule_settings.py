@@ -56,7 +56,8 @@ role = "reference_php"
                                  {"orders.php", "example.php"})
         cleared = build_settings_draft(draft["content"], {"project": {"rule_root": ""}})
         self.assertNotIn("rule_root", tomlkit.parse(cleared["content"])["project"])
-        self.assertEqual([row["path"] for row in self.rules(self.save(cleared["content"]))], ["rules.md", absolute_rule])
+        self.assertEqual([row["path"] for row in self.rules(self.save(cleared["content"]))],
+                         [(self.path.parent / "rules.md").as_posix(), absolute_rule])
 
     def test_form_save_reload_and_raw_edit_round_trip_preserve_comments_and_unknown_fields(self):
         draft = build_settings_draft(self.content)

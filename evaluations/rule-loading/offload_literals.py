@@ -262,6 +262,7 @@ def fixture(root):
     config = root / 'harness.toml'
     config.write_text(f'''[project]
 root = "app"
+rule_root = "app"
 run_root = "runs"
 worktree_root = "trees"
 max_context_chars = 2100

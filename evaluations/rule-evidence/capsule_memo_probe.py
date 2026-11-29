@@ -113,6 +113,7 @@ def fixture(root):
     path = root / 'harness.toml'
     path.write_text(f'''[project]
 root = "app"
+rule_root = "app"
 run_root = "runs"
 worktree_root = "trees"
 max_context_chars = 1400

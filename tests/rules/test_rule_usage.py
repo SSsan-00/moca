@@ -49,7 +49,7 @@ target = "Two.cs"
             "legacy.md": "追加の規約\r\n".encode("euc-jp"),
         }
         for name, data in self.raw.items():
-            (self.project / name).write_bytes(data)
+            (self.root / name).write_bytes(data)
 
     def test_counts_effective_required_text_once_without_mutating_sources_or_configuration(self):
         original = self.path.read_bytes()
@@ -73,7 +73,7 @@ target = "Two.cs"
             with self.assertRaises(FileExistsError):
                 rule_usage.main()
             self.assertEqual(output.read_bytes(), original)
-        (self.project / "legacy.md").unlink()
+        (self.root / "legacy.md").unlink()
         missing_output = self.root / "missing.json"
         with patch("sys.argv", ["rule_usage.py", str(self.path), "--output", str(missing_output)]):
             with self.assertRaises(FileNotFoundError):

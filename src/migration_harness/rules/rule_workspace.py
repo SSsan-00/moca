@@ -247,7 +247,7 @@ class RuleWorkspace:
         project = parsed.get("project", {})
         root = resolve_project_root(project, path)
         _require_same_project(root, Path(self.config["project_root"]))
-        return root, resolve_rule_root(project, path, root), data, project.get("migration_rules", [])
+        return root, resolve_rule_root(project, path), data, project.get("migration_rules", [])
 
     def first_registered_source(self):
         with self.lock:
@@ -908,7 +908,9 @@ class RuleWorkspace:
         project_root, rule_root, config, rules = self._config()
         if state["base"] != _digest(config):
             raise ValueError("TOMLが更新されています。新しい下書きに変更を取り込み直してください。")
-        if Path(state.get("rule_root", project_root)) != rule_root:
+        if Path(state.get("rule_root", project_root)) != rule_root and any(
+            not Path(rule["path"]).expanduser().is_absolute() for rule in rules
+        ):
             raise ValueError("ルールフォルダーの場所が変わりました。新しい下書きに取り込み直してください。")
         if applying and "overwrite" in (state.get("preview") or {}):
             raise ValueError("版付きの公開先に変わりました。差分を再確認してください。")

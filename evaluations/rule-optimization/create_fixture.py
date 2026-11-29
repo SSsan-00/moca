@@ -54,6 +54,7 @@ if "--loading" not in sys.argv and "--tail-required" not in sys.argv:
 config = '''# Keep this configuration comment.
 [project]
 root = "../app"
+rule_root = "../app"
 worktree_root = "../trees"
 run_root = "../runs"
 

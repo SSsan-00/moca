@@ -4,7 +4,7 @@
 
 ## 1. 設定から全ルールを棚卸しする
 
-既存TOMLの `[[project.migration_rules]]` を読み、登録位置・解決後のパス・現在の `usage`・`description`・文字コードを記録する。`usage` 省略時は **required**。`[project].root` の相対パスは設定ファイルの場所、ルールの相対パスはアプリルートが基準。絶対パスも受け付ける。
+既存TOMLの `[[project.migration_rules]]` を読み、登録位置・解決後のパス・現在の `usage`・`description`・文字コードを記録する。`usage` 省略時は **required**。`[project].root` と `rule_root` の相対パスはTOMLの場所が基準。ルールの相対パスは `rule_root` を基準とし、空欄・省略時はTOMLの場所を使う。絶対パスも受け付ける。
 
 旧形式の `[[units.inputs]]` に `role = "migration_rules"` があれば、それも全移行単位に共通適用される。見落とすと詳細に変更した同じ資料が必須として残る。旧形式の登録位置も記録し、同じファイルの読み込み方を整合させる。PHPや参考実装など別roleは変更しない。
 

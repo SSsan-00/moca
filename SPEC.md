@@ -10,7 +10,7 @@ Python製のローカルハーネスが入力、作業場所、工程、レビ�
 | --- | --- |
 | `[project]` | `root` は既存のアプリ用Git作業ツリー。 `base_ref` の既定値は `HEAD`。 `worktree_root` と `run_root` はアプリの外に置き、互いに包含しない。相対パスはTOMLの置き場所を基準とする。 |
 | `[[units]]` | 重複しない `id` と、`source` や `[[units.inputs]]` で入力を指定する。移行先は `target` または順序付き `targets` で指定する。Razorページでは同名の `.cshtml` と `.cshtml.cs` を両方指定する。 |
-| `[[project.migration_rules]]` | 共通ルール。相対 `path` の基準は `[project].rule_root` で、空欄・省略時はアプリルート。絶対 `path` も使用可。`rule_root` の相対パスはTOMLの場所が基準。`usage = "required"` が既定。 `usage = "reference"` には適用場面を示す `description` が必要。 |
+| `[[project.migration_rules]]` | 共通ルール。相対 `path` の基準は `[project].rule_root`。空欄・省略時はTOMLを置いたフォルダーを使い、相対指定した `rule_root` もそこから解決する。どちらも絶対パスを指定できる。`usage = "required"` が既定。 `usage = "reference"` には適用場面を示す `description` が必要。 |
 | `[[project.references]]` | 参考実装。 `role` に `reference_php`・`reference_csharp`・`reference_razor` を指定し、元PHPと対応する移行済みファイルを順に並べる。 |
 | `[junie]` | 任意の `model` と `effort` をRunに固定する。ダッシュボードのACP経路では推論設定を最初のプロンプト送信前に確認する。`effort` は `none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max` のいずれかで、`model` の指定が必要。空欄・省略時は明示指定せずJunieの既定値を使う。`max_steps` は任意の正の整数。 |
 | `[build]` | 任意の `project` にアプリ内の `.csproj`、`.sln`、`.slnx` を指定する。省略時はworktree直下で `dotnet build` を実行する。 |

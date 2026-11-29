@@ -45,7 +45,7 @@ for number, item in enumerate(items):
     if number == 3:
         item["path"] = "benchmark-rules/database-queries.md"
     config["project"]["migration_rules"].append(item)
-config["project"].update(root="../app", run_root="../runs", worktree_root="../trees")
+config["project"].update(root="../app", rule_root="../app", run_root="../runs", worktree_root="../trees")
 (harness / "harness.local.toml").write_text(tomlkit.dumps(config), encoding="utf-8")
 shutil.copyfile(harness / "harness.local.toml", root / "config.input.toml")
 shutil.copyfile(baseline / "fixture.json", root / "fixture.json")

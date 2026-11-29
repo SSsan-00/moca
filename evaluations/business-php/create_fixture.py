@@ -166,7 +166,7 @@ def create(*, sdk9=False, line_count=2_000):
     expected = [{name: (p[key] == "true" if kind == "bool" else p[key])
                  for name, key, kind in POLICY_FIELDS} for p in policies]
     write("verification/expected-policies.json", json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
-    config = '[project]\nroot="app"\nrun_root="runs"\nworktree_root="trees"\n'
+    config = '[project]\nroot="app"\nrule_root="app"\nrun_root="runs"\nworktree_root="trees"\n'
     for name, usage, description, _ in rules:
         config += '\n[[project.migration_rules]]\npath=' + json.dumps("rules/" + name) + '\nusage=' + json.dumps(usage) + '\n'
         if description:
