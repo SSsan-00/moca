@@ -108,6 +108,7 @@ function bindRunManager({readRuns, execute, canAct, preparationChat = false}) {
   function describe(run) {
     if (run.queued) {
       const position = `待機順 ${run.queue_position || "—"}`;
+      if (run.status === "queue_blocked") return `${position} · ${run.message}`;
       return run.queue_saving ? `${position} · 待機一覧の保存を再試行中` : position;
     }
     if (run.awaiting_answer) return "Junieからの質問を確認してください";

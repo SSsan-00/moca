@@ -197,7 +197,8 @@ def run_model_options(run_path: Path, record: dict[str, Any], config: dict[str, 
 
 def saved_run_model_options(saved: dict[str, Any]) -> dict[str, str | None]:
     if "junie_model" not in saved or "junie_effort" not in saved:
-        raise ValueError(_RUN_SETTINGS_MISSING + " (junie_model / junie_effort)")
+        missing = ", ".join(key for key in ("junie_model", "junie_effort") if key not in saved)
+        raise ValueError(f"{_RUN_SETTINGS_MISSING} ({missing})")
     model, effort = validate_junie_model(saved["junie_model"], saved["junie_effort"])
     return {"model": model, "effort": effort}
 

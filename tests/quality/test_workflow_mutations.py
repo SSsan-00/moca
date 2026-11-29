@@ -38,6 +38,30 @@ class Mutation:
 
 
 MUTATIONS = {
+    "first-target-only": Mutation(
+        "migration_harness.runs.migration_ledger",
+        'current_targets == verification.get("target_hashes")',
+        'current_targets[primary_target] == (verification.get("target_hashes") or {}).get(primary_target)',
+        "tests.runs.test_run_state_contract_traces.ContractTraceTests.test_approval_is_local_but_completion_needs_both_current_targets",
+        'self.assertFalse(complete(), "COMPLETE-ALL-TARGETS")',
+        "True is not false",
+    ),
+    "shared-finding-approval": Mutation(
+        "migration_harness.verification.checker_output",
+        "(finding.finding_id, hashes.get(finding.path)) in accepted",
+        "any(version == hashes.get(finding.path) for _, version in accepted)",
+        "tests.runs.test_run_state_contract_traces.ContractTraceTests.test_approval_is_local_but_completion_needs_both_current_targets",
+        'self.assertTrue(accepted == model.accepted(), "APPROVAL-FINDING-IDENTITY")',
+        "False is not true",
+    ),
+    "restored-operation-reissued": Mutation(
+        "migration_harness.runs.run_manager",
+        'self._queued_job(view, job, job["operation_id"])',
+        'self._queued_job(view, job, uuid.uuid4().hex)',
+        "tests.runs.test_run_state_contract_traces.QueueContractTraceTests.test_restore_preserves_fifo_and_original_operation_ids",
+        'self.assertEqual(observed, expected, "QUEUE-OPERATION-IDENTITY")',
+        "Lists differ",
+    ),
     "stale-mapping": Mutation(
         "migration_harness.runs.migration_ledger",
         'valid = current_hash(path) == mapping["sha256"]',
@@ -220,6 +244,13 @@ class WorkflowMutationTests(unittest.TestCase):
         outcome, seconds, detail = run_mutation("stale-mapping")
         print(f"MUTATION stale-mapping {outcome} {seconds:.2f}s ({detail.splitlines()[0]})")
         self.assertEqual(outcome, "detected", detail)
+
+    def test_current_run_contract_mutations_are_detected(self):
+        for name in ("first-target-only", "shared-finding-approval", "restored-operation-reissued"):
+            with self.subTest(name=name):
+                outcome, seconds, detail = run_mutation(name)
+                print(f"MUTATION {name} {outcome} {seconds:.2f}s")
+                self.assertEqual(outcome, "detected", detail)
 
     def test_only_the_expected_assertion_counts_as_detection(self):
         baseline = ("passed", True)
