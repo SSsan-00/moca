@@ -20,6 +20,7 @@ LOGS = {"A": (0,), "A+new": (0, 1), "A+B": (0, 2), "changed": (1,),
 @dataclass(frozen=True)
 class Approval:
     versions: tuple = (0, 0)
+    checked_versions: tuple = (0, 0)
     reviews: tuple = (None, None, None)
     log: str = "A"
     ignores_duplicates: bool = False
@@ -27,7 +28,7 @@ class Approval:
     def accepted(self):
         findings = LOGS[self.log]
         return frozenset(i for i in findings if (findings.count(i) == 1 or self.ignores_duplicates)
-                         and self.reviews[i] == self.versions[TARGET[i]])
+                         and self.reviews[i] == self.checked_versions[TARGET[i]] == self.versions[TARGET[i]])
 
     def all_accepted(self):
         return self.log != "unknown+A" and self.accepted() == set(LOGS[self.log])
@@ -35,7 +36,7 @@ class Approval:
 
 def approval_steps(s, defect=None):
     for log in LOGS:
-        yield "check " + log, replace(s, log=log, ignores_duplicates=defect == "duplicate")
+        yield "check " + log, replace(s, log=log, checked_versions=s.versions, ignores_duplicates=defect == "duplicate")
     for target in range(2):
         if s.versions[target] == 0:
             after = replace(s, versions=updated(s.versions, target, 1))
@@ -44,7 +45,12 @@ def approval_steps(s, defect=None):
             yield f"edit {target}", after
     for finding in range(3):
         if LOGS[s.log].count(finding) == 1:
-            entries = updated(s.reviews, finding, s.versions[TARGET[finding]])
+            target = TARGET[finding]
+            if s.checked_versions[target] != s.versions[target] and defect != "stale":
+                yield f"approve {finding}", s
+                yield f"blank reason {finding}", s
+                continue
+            entries = updated(s.reviews, finding, s.versions[target])
             if defect == "identity" and finding == 0:
                 entries = updated(entries, 1, s.versions[0])
             yield f"approve {finding}", replace(s, reviews=entries)
@@ -52,6 +58,8 @@ def approval_steps(s, defect=None):
 
 
 def approval_guard(before, action, after):
+    if action and after.checked_versions != (before.versions if action.startswith("check ") else before.checked_versions):
+        return "APPROVAL-CHECKED-SNAPSHOT"
     if action and action.startswith("edit"):
         target = int(action[-1])
         if any(TARGET[i] != target for i in before.accepted() - after.accepted()):
@@ -60,6 +68,9 @@ def approval_guard(before, action, after):
         return "APPROVAL-REASON"
     if action and action.startswith("approve"):
         i = int(action[-1])
+        target = TARGET[i]
+        if before.checked_versions[target] != before.versions[target] and after != before:
+            return "APPROVAL-STALE-FINDING"
         if any(before.reviews[j] != after.reviews[j] for j in range(3) if i != j):
             return "APPROVAL-FINDING-IDENTITY"
     if after.log in {"duplicate", "unknown+A"} and after.all_accepted():
@@ -231,8 +242,23 @@ class CurrentRunContractsTests(unittest.TestCase):
         self.assertFalse(dict(approval_steps(s))["check changed"].all_accepted())
         self.assertFalse(dict(approval_steps(s))["check duplicate"].accepted())
 
+    def test_edits_require_a_fresh_check_only_for_the_reviewed_target(self):
+        checked = dict(approval_steps(Approval()))["check A"]
+        for previous in (checked, dict(approval_steps(checked))["approve 0"]):
+            edited = dict(approval_steps(previous))["edit 0"]
+            self.assertFalse(edited.accepted())
+            self.assertEqual(dict(approval_steps(edited))["approve 0"], edited)
+            rechecked = dict(approval_steps(edited))["check A"]
+            self.assertFalse(rechecked.accepted())
+            renewed = dict(approval_steps(rechecked))["approve 0"]
+            self.assertTrue(renewed.all_accepted())
+            self.assertEqual(dict(approval_steps(renewed))["check A"], renewed)
+        other_edited = dict(approval_steps(checked))["edit 1"]
+        self.assertTrue(dict(approval_steps(other_edited))["approve 0"].all_accepted())
+
     def test_mutant_shortest_paths(self):
         for start, steps, guard, bug, condition, path in (
+            (Approval(), approval_steps, approval_guard, "stale", "APPROVAL-STALE-FINDING", ("edit 0", "approve 0")),
             (Approval(), approval_steps, approval_guard, "unrelated", "APPROVAL-UNRELATED-TARGET", ("approve 0", "edit 1")),
             (Approval(), approval_steps, approval_guard, "identity", "APPROVAL-FINDING-IDENTITY", ("approve 0",)),
             (Approval(), approval_steps, approval_guard, "duplicate", "APPROVAL-FINDING-IDENTITY", ("approve 0", "check duplicate")),
