@@ -73,6 +73,16 @@ class TargetContextTests(unittest.TestCase):
         self.assertEqual({row["path"] for row in preview["largest"]},
                          {row["path"] for row in self.manifest()["files"]})
 
+    def test_explicit_root_under_excluded_ancestor_uses_current_case_sensitive_policy(self):
+        self.put("Shared/Hidden/A/x.cs")
+        self.put("Shared/hidden/B/y.cs")
+        policy = {"roots": [], "folders": ["Shared/Hidden/A", "Shared/hidden/B"], "exclude": ["Shared/Hid*"]}
+        preview = source_context.preview_target_context(self.worktree, self.targets, policy)
+        self.assertEqual([item["path"] for item in preview["largest"]], ["Shared/hidden/B/y.cs"])
+        self.stage(policy=policy)
+        self.assertEqual([item["path"] for item in self.manifest()["files"]], ["Shared/hidden/B/y.cs"])
+        self.assertFalse((self.agent / "Shared/Hidden/A/x.cs").exists())
+
     def test_policy_budget_failure_does_not_publish_partial_references(self):
         self.put("Shared/first.cs", b"first")
         self.put("Shared/second.cs", b"second")

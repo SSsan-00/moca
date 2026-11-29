@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import time
+from functools import lru_cache
 from itertools import chain
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -79,19 +80,33 @@ def _context_roots(targets, settings):
         roots.update(origin[key] for key in choices)
     return roots
 
-def _excluded(relative, settings):
-    """除外したディレクトリの配下も参照から外す。"""
-    return any(PurePosixPath(path.as_posix()).match(pattern)
-               for path in (relative, *relative.parents) for pattern in settings.get("exclude", []))
+def _context_exclusions(settings):
+    patterns = settings.get("exclude", ())
+    if not patterns:
+        return lambda relative: False
+
+    def matches(path):
+        return any(path.match(pattern) for pattern in patterns)
+
+    @lru_cache(maxsize=256)
+    def parent_excluded(parent):
+        return any(matches(path) for path in (parent, *parent.parents))
+
+    def excluded(relative):
+        path = PurePosixPath(relative.as_posix())
+        return matches(path) or parent_excluded(path.parent)
+
+    return excluded
 
 
 def _context_entries(worktree, targets, settings, roots, progress):
     visited = set()
+    excluded = _context_exclusions(settings)
 
     def visit(relative, *, root=False):
         """参照起点の下で、除外条件を満たす通常ファイルを列挙する。"""
         progress(relative)
-        if relative in visited or relative in targets or _reserved(relative) or _excluded(relative, settings):
+        if relative in visited or relative in targets or _reserved(relative) or excluded(relative):
             return
         source = _safe(worktree, relative)
         before = _stamp(source)
@@ -113,7 +128,7 @@ def _context_entries(worktree, targets, settings, roots, progress):
 
     for relative in sorted(roots):
         check_cancelled()
-        if _reserved(relative) or _excluded(relative, settings):
+        if _reserved(relative) or excluded(relative):
             continue
         source = _safe(worktree, relative)
         if source.exists():
@@ -336,6 +351,7 @@ def stage_target_context(
     roots = _context_roots(targets, settings)
     if manifest["roots"] != sorted(path.as_posix() for path in roots):
         raise ValueError("保存済み参照資料の起点が設定と一致しません。")
+    excluded = _context_exclusions(settings)
     for directory, entry in chain(((True, value) for value in manifest["directories"]),
                                   ((False, value) for value in manifest["files"])):
         check_cancelled()
@@ -343,7 +359,7 @@ def stage_target_context(
         if not isinstance(name, str):
             raise ValueError("invalid saved target context entry")
         relative = Path(name)
-        if any(relative.is_relative_to(target) for target in targets) or _reserved(relative) or _excluded(relative, settings) or not any(
+        if any(relative.is_relative_to(target) for target in targets) or _reserved(relative) or excluded(relative) or not any(
             relative.is_relative_to(root) and (settings.get("recursive", True)
                                                or relative == root or relative.parent == root and not directory)
             for root in roots

@@ -11,7 +11,7 @@ from . import php_literals
 from .. import files as harness_files
 from ..execution import check_cancelled, report_activity
 from ..files import safe_target
-from ..rules.rule_materials import render_guidelines
+from ..rules.rule_materials import render_guidelines, saved_rule_entries
 from ..runs.worktree_targets import target_hash
 from .context_evidence import boundary_hints
 
@@ -72,13 +72,18 @@ def stage_migration_materials(
     materials = manifest.get("materials")
     if not isinstance(materials, dict):
         raise ValueError("capsule/manifest.json: missing or invalid material versions; start a new Run")
+    indexed_rule_materials = {entry["file"] for entry in saved_rule_entries(manifest)}
+    if indexed_rule_materials:
+        indexed_rule_materials.add("rules.json")
+    if not indexed_rule_materials <= materials.keys():
+        raise ValueError("saved rule is missing from the material versions")
     material_paths = []
     for name, digest in materials.items():
         if not re.fullmatch(r"shared\.md|references\.json|rules\.json|(?:reference|rule)-\d+\.txt", name):
             raise ValueError("invalid migration material filename")
         source = safe_target(capsule, Path("materials") / name)
         destination = safe_target(agent_root, Path(".migration-materials") / name)
-        if target_hash(source) != digest or not source.is_file():
+        if not source.is_file() or (name not in indexed_rule_materials and target_hash(source) != digest):
             raise ValueError(f"saved migration material changed or is missing: {name}")
         material_paths.append((name, digest, source, destination))
     staged_rules = set()

@@ -435,6 +435,17 @@ class RuleMaterialsTests(HarnessCase):
         with self.assertRaisesRegex(ValueError, "saved rule changed"):
             rule_materials.render_guidelines(material, {"rule_files": entries})
 
+    def test_target_match_keeps_page_model_paths_members_and_boundaries(self):
+        match = rule_materials._target_mentions((Path("Pages/Order.cshtml.cs"), Path("Pages/\u6ce8\u6587.cshtml")))
+        for text in ("(Pages/Order.cshtml.cs)", r"Pages\Order.cshtml.cs", "Order.Save()",
+                     "Pages/\u6ce8\u6587.cshtml"):
+            with self.subTest(text=text):
+                self.assertTrue(match(text))
+        for text in ("OtherOrder.Save()", "Order.save()", "Pages/Order.cshtml.cs.bak",
+                     "OtherPages/\u6ce8\u6587.cshtml", "pages/Order.cshtml.cs", "No target"):
+            with self.subTest(text=text):
+                self.assertFalse(match(text))
+
     def test_details_naming_the_target_are_supplied_whole_and_other_details_stay_indexed(self):
         material = self.root / "materials"
         body = "Implement OrderPage.Values() with existing helpers.\r\nKeep the final exception.\r\n"
@@ -995,6 +1006,47 @@ class RuleMaterialsTests(HarnessCase):
                         detail_selection.review_detail_applicability(self.root, capsule, manifest, (Path("Page.cs"),), record, None)
                 self.assertNotIn("detail_applicability", record)
                 self.assertFalse((self.root / "run.json").exists())
+
+    def test_staging_verifies_each_rule_and_index_from_one_read_on_every_call(self):
+        capsule, manifest, agent = self.prepare()
+        material = capsule / "materials"
+        files = {material / name for name in ("rules.json", manifest["rule_files"][0]["file"])}
+        original_open = Path.open
+        reads = []
+
+        def record(path, *args, **kwargs):
+            if path in files:
+                reads.append(path)
+            return original_open(path, *args, **kwargs)
+
+        migration_materials.stage_migration_materials(capsule, manifest, agent)
+        for _ in range(2):
+            reads.clear()
+            with patch.object(Path, "open", record):
+                migration_materials.stage_migration_materials(capsule, manifest, agent)
+            self.assertCountEqual(reads, files)
+
+    def test_staging_requires_both_rule_digests_before_touching_the_workspace(self):
+        capsule, manifest, _ = self.prepare()
+        agent = self.root / "new-agent"
+        agent.mkdir()
+        entry, = manifest["rule_files"]
+        name = entry["file"]
+        versions = manifest["materials"]
+        with self.assertRaisesRegex(ValueError, "saved migration material changed"):
+            migration_materials.stage_migration_materials(
+                capsule, {**manifest, "materials": {**versions, name: "0" * 64}}, agent)
+        with self.assertRaisesRegex(ValueError, "missing from the material versions"):
+            migration_materials.stage_migration_materials(
+                capsule, {**manifest, "materials": {k: v for k, v in versions.items() if k != name}}, agent)
+        entries = [{**entry, "sha256": "0" * 64}]
+        index = json.dumps(entries).encode()
+        (capsule / "materials/rules.json").write_bytes(index)
+        with self.assertRaisesRegex(ValueError, "saved rule changed"):
+            migration_materials.stage_migration_materials(capsule, {
+                **manifest, "rule_files": entries, "materials": {**versions, "rules.json": hashlib.sha256(index).hexdigest()},
+            }, agent)
+        self.assertEqual(list(agent.iterdir()), [])
 
     def test_missing_or_changed_pinned_files_are_not_silently_ignored(self):
         capsule, manifest, agent = self.prepare()
