@@ -151,7 +151,15 @@
     "command_specific_fixture_judge_applied": false,
     "target_built": false,
     "target_executed": false,
-    "database": false
+    "database": false,
+    "seen_contract_ids": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "matched_present_contract_fields": 104,
+    "only_missing_later_contract_entries": true
   },
   "same_run_source_verified_resume_plan": {
     "capsule_range": [
