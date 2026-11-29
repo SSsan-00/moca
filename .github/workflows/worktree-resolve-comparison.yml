@@ -62,6 +62,8 @@ jobs:
           $base = Join-Path $env:RUNNER_TEMP 'baseline'
           git worktree add --detach $base $env:MOCA_BASE
           if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the baseline.' }
+          git diff --quiet $env:MOCA_BASE HEAD -- evaluations/dashboard-sse evaluations/windows-endurance tests/support
+          if ($LASTEXITCODE -ne 0) { throw 'The measurement code and fixtures must match across versions.' }
           $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
           if ((Get-Service -Name MpsSvc).Status -ne 'Running' -or $profiles.Count -ne 3 -or
               @($profiles | Where-Object Enabled -ne 'True').Count) {
@@ -89,9 +91,8 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'resolve-comparison'
           New-Item -Path $out -ItemType Directory | Out-Null
           $candidate = (Get-Location).Path
-          $source = @{'A' = (Join-Path $env:RUNNER_TEMP 'baseline' 'src'); 'B' = (Join-Path $candidate 'src')}
-          $probe = 'evaluations/dashboard-sse/manager_probe.py'
-          $probeArgs = @('-B', $probe, '--parallel', $env:MOCA_PARALLEL, '--saved', $env:MOCA_SAVED,
+          $checkout = @{'A' = (Join-Path $env:RUNNER_TEMP 'baseline'); 'B' = $candidate}
+          $probeArgs = @('--parallel', $env:MOCA_PARALLEL, '--saved', $env:MOCA_SAVED,
             '--storage', $env:MOCA_STORAGE, '--record-writes', $env:MOCA_WRITES, '--events', '64',
             '--payload', '384', '--pace-ms', '12', '--stop-during', '--workspace-load', 'concurrent')
           if ($env:MOCA_PROBE -eq 'true') { $probeArgs += '--storage-probe' } else { $probeArgs += '--no-probe' }
@@ -102,7 +103,7 @@ jobs:
             storage=$env:MOCA_STORAGE; writes=$env:MOCA_WRITES; instrumented=$env:MOCA_PROBE} |
             ConvertTo-Json | Set-Content -LiteralPath "$out/environment.json" -Encoding utf8
           foreach ($version in @('A', 'B')) {
-            $env:PYTHONPATH = $source[$version]
+            $env:PYTHONPATH = Join-Path $checkout[$version] 'src'
             python -B -c "from pathlib import Path; from os import environ; from migration_harness.runs import run_records; assert Path(run_records.__file__).is_relative_to(Path(environ['PYTHONPATH']))"
             if ($LASTEXITCODE -ne 0) { throw "Wrong source version: $version." }
             python -B -m unittest tests.runs.test_workspace_list_cache tests.runs.test_saved_run_schema
@@ -110,9 +111,10 @@ jobs:
           }
           $expected = ('32,' + ('64,' * ([int]$env:MOCA_PARALLEL - 1))).TrimEnd(',')
           function Invoke-Comparison([string]$Version, [int]$Trials, [bool]$Warmup = $false) {
-            $env:PYTHONPATH = $source[$Version]
+            $env:PYTHONPATH = Join-Path $checkout[$Version] 'src'
+            $probe = Join-Path $checkout[$Version] 'evaluations/dashboard-sse/manager_probe.py'
             $PSNativeCommandUseErrorActionPreference = $false
-            $log = & python @probeArgs --trials $Trials 2>&1
+            $log = & python -B $probe @probeArgs --trials $Trials 2>&1
             if ($LASTEXITCODE -ne 0) {
               $last = $log | ForEach-Object { "$_" } | Where-Object { $_ -match '^[A-Za-z]+Error: [^\\/]+$' } |
                 Select-Object -Last 1
