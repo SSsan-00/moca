@@ -80,8 +80,14 @@ def main():
     args = parser.parse_args()
     if min(*args.sizes, args.repeat) < 1:
         parser.error("sizes and repeat must be positive")
-    sys.path.insert(0, str(args.checkout.resolve() / "src"))
+    source = args.checkout.resolve() / "src"
+    expected = source / "migration_harness" / "context" / "context_evidence.py"
+    if not expected.is_file():
+        parser.error(f"checkout is missing {expected}")
+    sys.path.insert(0, str(source))
     from migration_harness.context import context_evidence as evidence
+    if Path(evidence.__file__).resolve() != expected.resolve():
+        parser.error(f"checkout did not supply {expected}")
 
     if args.action == "verify":
         measure_verifier(args.fixtures.resolve() / "6000" / "runs" / "catalog", args.repeat, evidence.pinned_span_verifier)
