@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import tempfile
@@ -27,6 +28,21 @@ class ContextEvidenceTests(unittest.TestCase):
         }, *references]}
         prepare_context({"project_root": str(self.root), "max_context_chars": limit}, unit, self.run)
         return json.loads((self.run / "capsule/manifest.json").read_text(encoding="utf-8"))
+
+    def test_line_coverage_matches_individual_assigned_lines(self):
+        spans = [(start, end) for start in range(1, 5) for end in range(start, 5)]
+        queries = [(start, end) for start in range(1, 6) for end in range(start, 6)]
+        for size in range(4):
+            for selection in itertools.product(spans, repeat=size):
+                lines = {line for start, end in selection for line in range(start, end + 1)}
+                coverage = context_evidence._merged_line_ranges([
+                    {"start_line": start, "end_line": end} for start, end in selection
+                ])
+                for start, end in queries:
+                    self.assertEqual(
+                        all(line in lines for line in range(start, end + 1)),
+                        context_evidence._covers(coverage, start, end), (selection, start, end),
+                    )
 
     def test_run_directory_alias_is_resolved_before_capsule_containment(self):
         self.prepare(b"<?php\necho 42;\n")
