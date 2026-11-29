@@ -73,8 +73,8 @@ class WorkspaceListCacheTests(TestCase):
         loaded, release, updated = Event(), Event(), Event()
         original = run_manager.load_dashboard_record
 
-        def slow_load(config, run_id, **kwargs):
-            record = original(config, run_id, **kwargs)
+        def slow_load(config, run_id):
+            record = original(config, run_id)
             loaded.set()
             if not release.wait(5):
                 raise RuntimeError("test did not release record scan")
@@ -108,9 +108,12 @@ class WorkspaceListCacheTests(TestCase):
         self.assertEqual(self.manager.workspace()["runs"], [])
 
     def test_uncreated_worktree_and_preparation_errors_keep_the_dashboard_contract(self):
-        self.assertFalse(Path(self.record["worktree_path"]).exists())
+        worktree = Path(self.record["worktree_path"])
+        self.assertFalse(worktree.exists())
+        self.assertEqual(run_records.load_saved_run(self.config, self.run_id)[1], worktree.resolve())
         for _ in range(2):
-            self.assertEqual([row["run_id"] for row in self.manager.workspace(include_usage=True)["runs"]], [self.run_id])
+            listed = self.manager.workspace(include_usage=True)["runs"]
+            self.assertEqual([row["run_id"] for row in listed], [self.run_id])
 
         del self.record["worktree_path"]
         for status in ("preparation_failed", "preparation_interrupted", "prepared"):
@@ -119,7 +122,8 @@ class WorkspaceListCacheTests(TestCase):
                 before = self.path.read_bytes()
                 expected = [] if status == "prepared" else [self.run_id]
                 for _ in range(2):
-                    self.assertEqual([row["run_id"] for row in self.manager.workspace(include_usage=True)["runs"]], expected)
+                    listed = self.manager.workspace(include_usage=True)["runs"]
+                    self.assertEqual([row["run_id"] for row in listed], expected)
                 with self.assertRaisesRegex(ValueError, "missing its worktree path"):
                     run_records.load_saved_run(self.config, self.run_id)
                 self.assertEqual(self.path.read_bytes(), before)
@@ -176,9 +180,9 @@ class WorkspaceListCacheTests(TestCase):
         checked = []
         validate = run_manager.validate_dashboard_worktree
 
-        def validate_then_move(config, run_id, record, **kwargs):
+        def validate_then_move(config, run_id, record):
             checked.append(run_id)
-            validate(config, run_id, record, **kwargs)
+            validate(config, run_id, record)
             if len(checked) == 1:
                 link.rmdir()
                 self.junction(link, alternate)
