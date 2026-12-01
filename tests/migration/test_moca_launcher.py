@@ -85,6 +85,17 @@ class MoCALauncherTests(unittest.TestCase):
         self.assertEqual(terminal_brand._accent_index(classic, 0x07), 14)
         self.assertEqual(terminal_brand._accent_index(classic, 0xF0), 4)
 
+    def test_sixel_uses_dashboard_gradient_and_accent_only_on_dark_backgrounds(self):
+        foreground = (204, 204, 204)
+        dark = terminal_brand._image_inks(foreground, (12, 12, 12))
+        self.assertEqual(dark[0], (174.4, 128.96, 101.2))
+        self.assertEqual(dark[5], (228.5, 200.5, 185))
+        self.assertEqual(dark[6], (227.8, 179, 112.6))
+        for left, right in zip(dark[:5], dark[1:6]):
+            self.assertTrue(all(a < b for a, b in zip(left, right)))
+        self.assertEqual(terminal_brand._image_inks(foreground, (242, 242, 242)),
+                         (foreground,) * 6 + ((135, 77, 49),))
+
     @unittest.skipUnless(os.name == "nt", "Windows console modes")
     def test_image_output_restores_console_mode_even_if_the_stream_disconnects(self):
         from ctypes import POINTER, cast
@@ -97,12 +108,15 @@ class MoCALauncherTests(unittest.TestCase):
 
         kernel = Mock(GetConsoleMode=get_mode)
         screen = Mock(cursor=(0, 0), attributes=7)
-        args = ((kernel, 11, screen), (204, 204, 204), (12, 12, 12), (226, 164, 124))
+        background = (12, 12, 12)
+        args = ((kernel, 11, screen), background, terminal_brand._image_inks((204, 204, 204), background))
         with patch.object(terminal_image, "_supports_sixel", return_value=True):
             output = io.StringIO()
             self.assertTrue(terminal_image.write_terminal_image(output, *args))
             self.assertTrue(output.getvalue().startswith('\x1bP0;1q"1;1;296;84'))
             self.assertTrue(output.getvalue().endswith("-\x1b\\\n"))
+            for palette_entry in ("#8;2;68;51;40", "#48;2;90;79;73", "#56;2;89;70;44"):
+                self.assertIn(palette_entry, output.getvalue())
             broken = Mock()
             broken.write.side_effect = OSError("console disconnected")
             with self.assertRaises(OSError):

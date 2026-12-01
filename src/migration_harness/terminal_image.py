@@ -28,7 +28,7 @@ def _supports_sixel(kernel):
             and tuple(map(int, version.split(".")[:2])) >= (1, 22))
 
 
-def write_terminal_image(stream, console, foreground, background, accent):
+def write_terminal_image(stream, console, background, inks):
     kernel, handle, screen = console
     if screen.cursor[0] or screen.attributes & 0x4000 or not _supports_sixel(kernel):
         return False
@@ -37,7 +37,7 @@ def write_terminal_image(stream, console, foreground, background, accent):
         return False
 
     colors = []
-    for ink in (foreground, accent):
+    for ink in inks:
         for level in range(1, 9):
             channels = [round((bg + (fg - bg) * level / 8) * 100 / 255) for bg, fg in zip(background, ink)]
             colors.append(f"#{len(colors) + 1};2;" + ";".join(map(str, channels)))

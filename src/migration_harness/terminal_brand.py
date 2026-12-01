@@ -39,6 +39,16 @@ def _mocha(background_luminance):
     return (226, 164, 124) if background_luminance < .18 else (135, 77, 49)
 
 
+def _image_inks(foreground, background):
+    luminance = _luminance(background)
+    if luminance >= .18:
+        return (foreground,) * 6 + (_mocha(luminance),)
+    # Match the dark wordmark's sRGB stops and accent in progress-demo.html.
+    start, end = (174.4, 128.96, 101.2), (228.5, 200.5, 185)
+    return tuple(tuple(a + (b - a) * step / 5 for a, b in zip(start, end))
+                 for step in range(6)) + ((227.8, 179, 112.6),)
+
+
 def _accent_index(table, attributes):
     if attributes & 0x4000:  # Inverse video makes those foreground bits the displayed background.
         return None
@@ -127,7 +137,7 @@ def write_banner(stream):
         screen = console[2]
         foreground = _rgb(screen.palette[screen.attributes & 15])
         background = _rgb(screen.palette[(screen.attributes >> 4) & 15])
-        if write_terminal_image(stream, console, foreground, background, _mocha(_luminance(background))):
+        if write_terminal_image(stream, console, background, _image_inks(foreground, background)):
             return
     print("\n".join("".join(row) for row in rows), file=stream, flush=True)
     if console is not None:
