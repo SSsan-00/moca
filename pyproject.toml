@@ -30,4 +30,3 @@ where = ["src"]
 "share/php-to-csharp-harness/tools" = ["tools/copy_migration_draft.py"]
 
 "share/php-to-csharp-harness/.junie/skills/harness-optimize-rules" = [".junie/skills/harness-optimize-rules/SKILL.md"]
-"share/php-to-csharp-harness/.junie/skills/harness-optimize-rules/references" = [".junie/skills/harness-optimize-rules/references/plan-format.md", ".junie/skills/harness-optimize-rules/references/loading-policy.md", ".junie/skills/harness-optimize-rules/references/register-new.md"]

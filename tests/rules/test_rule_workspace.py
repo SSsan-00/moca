@@ -1171,6 +1171,10 @@ end_line = 1
                         self.assertNotIn(quoted, guidance)
                         self.assertIn("in Japanese" if tone == "neutral" else "丁寧に", guidance)
             connect.assert_called_once()
+            skill = Path(".junie/skills/harness-optimize-rules/SKILL.md")
+            staged = chat.project / skill
+            self.assertEqual(staged.read_bytes(), (Path(__file__).resolve().parents[2] / skill).read_bytes())
+            self.assertEqual(list(staged.parent.iterdir()), [staged])
 
     def test_stop_between_reply_and_commit_does_not_save_proposal(self):
         entered, release = Event(), Event()

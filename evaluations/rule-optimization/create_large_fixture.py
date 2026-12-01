@@ -21,8 +21,10 @@ root = Path(tempfile.mkdtemp(prefix="harness-skill-costs-")).resolve()
 app, harness = root / "app", root / "harness"
 shutil.copytree(baseline / "app", app, ignore=shutil.ignore_patterns(".git", "bin", "obj"))
 harness.mkdir()
-shutil.copytree(repository / ".junie/skills/harness-optimize-rules",
-                harness / ".junie/skills/harness-optimize-rules")
+skill = repository / "evaluations/rule-optimization/cli-skill"
+if not skill.is_dir():
+    skill = repository / ".junie/skills/harness-optimize-rules"
+shutil.copytree(skill, harness / ".junie/skills/harness-optimize-rules")
 (harness / "tools").mkdir()
 for name in ("rule_pack.py", "rule_review.py", "rule_usage.py"):
     shutil.copyfile(repository / "tools" / name, harness / "tools" / name)

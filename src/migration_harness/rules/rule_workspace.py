@@ -545,12 +545,10 @@ class RuleWorkspace:
             if new_session:
                 workspace = _directory(path, Path("junie"))
                 workspace.mkdir(exist_ok=True)
-                skill = workspace / ".junie" / "skills" / "harness-optimize-rules"
-                for relative in ["SKILL.md", "references/plan-format.md", "references/loading-policy.md", "references/register-new.md"]:
-                    asset = harness_asset(f".junie/skills/harness-optimize-rules/{relative}")
-                    destination = safe_target(workspace, skill.relative_to(workspace) / relative)
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    _write(destination, asset.read_bytes())
+                skill = ".junie/skills/harness-optimize-rules/SKILL.md"
+                destination = safe_target(workspace, Path(skill))
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                _write(destination, harness_asset(skill).read_bytes())
                 self.chat = RuleChat(workspace, state.get("junie_model", self.config.get("junie_model")),
                                      state.get("junie_effort", self.config.get("junie_effort")))
                 self.chat.wait(ready=True, cancelled=self.cancelled, publish=publish)
