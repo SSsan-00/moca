@@ -35,6 +35,7 @@ _SOURCE = re.compile(r"rule-[0-9]{4}\.md")
 _CONFIG_EXCEPTIONS = (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, TOMLKitError)
 _STOP_UNCONFIRMED = "Junieの終了を確認できません。作業領域を保護しています。「終了を再確認」を押してください。"
 _DUPLICATE_REPLY = "Junieの応答に重複するJSONキーがあるため採用しませんでした。Junieと相談して再確認してください。"
+_UNREADABLE_PROPOSAL = "Junieの提案ファイルを読み取れませんでした。Junieに再度指示して、確認結果を受け取ってください。"
 _INSTRUCTIONS = """
 You are organizing PHP-to-C# migration rules, not running the migration. Work only with the versioned
 draft sources/ in this isolated workspace. Never run PHP, C#, hooks, builds, arbitrary shell commands,
@@ -597,31 +598,38 @@ class RuleWorkspace:
             prompt = output_instruction + "\n\n" + prompt
             self.chat.begin(prompt)
             reply = self.chat.wait(cancelled=self.cancelled, publish=publish)
-            output = safe_target(workspace, result)
-            if output.exists():
-                if not output.is_file():
-                    raise ValueError("Junieの提案が通常ファイルではありません。")
-                with output.open("rb") as stream:
-                    data = stream.read(MAX_REPLY_BYTES + 1)
-                if len(data) > MAX_REPLY_BYTES:
-                    raise ValueError("Junieの整理応答が上限を超えました。")
-                reply = data.decode("utf-8-sig")
-                output.unlink()
+            rejection = None
+            read_error = None
             try:
+                output = safe_target(workspace, result)
+                if output.exists():
+                    if not output.is_file():
+                        raise ValueError("Junieの提案が通常ファイルではありません。")
+                    with output.open("rb") as stream:
+                        data = stream.read(MAX_REPLY_BYTES + 1)
+                    if len(data) > MAX_REPLY_BYTES:
+                        raise ValueError("Junieの整理応答が上限を超えました。")
+                    reply = data.decode("utf-8-sig")
+                    output.unlink()
                 answer = decode_reply(reply)
             except DuplicateJsonKey:
-                answer = None
+                rejection = _DUPLICATE_REPLY
+            except (OSError, ValueError) as exc:
+                rejection = _UNREADABLE_PROPOSAL
+                read_error = exc
             with self.lock, lock_run_record(path / "state.json"):
                 if self.cancelled.is_set():
                     raise InterruptedError("Junieとの整理を中断しました。")
                 current = self._state(path)
                 if current.get("published_config") or current.get("applied"):
                     raise ValueError("公開した版への応答です。新しい下書きで確認してください。")
-                if answer is None:
-                    if _DUPLICATE_REPLY not in current["unresolved"]:
-                        current["unresolved"].append(_DUPLICATE_REPLY)
+                if rejection is not None:
+                    if rejection not in current["unresolved"]:
+                        current["unresolved"].append(rejection)
                     _json(path / "state.json", current)
-                    self.live = {"status": "error", "text": _DUPLICATE_REPLY}
+                    if read_error is not None:
+                        raise ValueError(f"{rejection}\n{read_error}") from read_error
+                    self.live = {"status": "error", "text": rejection}
                     return
                 current["messages"].append({"role": "junie", "text": answer["message"]})
                 unresolved = answer.get("unresolved")
@@ -740,6 +748,9 @@ class RuleWorkspace:
             return (document.get("description"), document["title"],
                     tuple((part["source"], part["start"], part["end"]) for part in document["parts"]))
 
+        def normalized_newlines(lines):
+            return [line.replace("\r\n", "\n") for line in lines]
+
         overrides = set(state.get("classified_sources", []))
         proposed = {placement(doc) for doc in plan["documents"] if doc["path"] != "Agent.md"}
         originals = {}
@@ -755,8 +766,8 @@ class RuleWorkspace:
             if signature in proposed:
                 for source in sources - originals.keys():
                     data = safe_target(path, Path("baseline") / source).read_bytes()
-                    originals[source] = _decode(data).splitlines(keepends=True)
-                if all(originals[source][start - 1:end] == texts[source][start - 1:end]
+                    originals[source] = normalized_newlines(_decode(data).splitlines(keepends=True))
+                if all(originals[source][start - 1:end] == normalized_newlines(texts[source][start - 1:end])
                        for source, start, end in spans):
                     continue
             raise ValueError(

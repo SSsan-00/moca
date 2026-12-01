@@ -122,3 +122,15 @@ python -m unittest tests.rules.test_rule_workspace.RuleWorkspaceTests.test_appro
 
 Windows（Python 3.13.17、.NET SDK 9.0.313）で実Junie 26.11.2（4100.11、GPT-6 Luna / Medium）を2回、合成プロジェクトのダッシュボードAPIから実行した。通常の維持指示は112.14秒、読み込み範囲を変える場合は実施しないよう添えた分離の依頼は80.03秒。両試行とも実Junieは組み合わせを維持したプランを提出し、プレビューはHTTP 200。生成Markdownから本文の同居と順序、入口から読む条件を独立に照合し、登録設定と登録元の不変更も確認した。分離案を実Junieが提出したわけではないため、拒否の証拠は固定の陰性対照による。比較ベンチマーク、トークン、初回の依存検出、業務資料での精度は未検証。
 Windowsのルール関連回帰は130件中129件成功、失敗0件、環境条件（シンボリックリンク）によるスキップ1件。全体CIは未実行。
+
+### PR #390のレビュー修正：提案ファイルの読取失敗と改行差
+
+提案ファイルの無効UTF-8、128 KiB超過、読取エラー、通常ファイルでない出力を対象に、未解決状態が下書きの再読込後にも残る回帰テストを追加した。正常な再応答を受けるまでプレビューと反映を止め、回復後も古いプレビュートークンを拒否して新しい差分確認を要求する。設定・登録元・下書き本文の不変更を照合する。既存の終了確認失敗テストにも提案ファイルの読取失敗を追加し、同じプロセスの保持、終了再確認、再応答による保留解除を検査する。
+
+複数原文の詳細については、片方の原文だけをCRLFからLF、LFからCRLFへ変更し、同一の配置案を再適用するテストを追加した。比較時だけ改行差を正規化し、下書き・公開原文・生成物には入力の改行を保持する。Runに渡す資料と選択時の指示文で規則・例外の同居と順序を照合し、文面変更と空白の増減は引き続き拒否する。
+
+```console
+python -m unittest tests.rules.test_rule_workspace.RuleWorkspaceTests.test_unreadable_proposal_file_holds_review_after_restart_until_valid_reply tests.rules.test_rule_workspace.RuleWorkspaceTests.test_approved_cross_file_details_allow_only_line_ending_changes tests.rules.test_rule_workspace.RuleWorkspaceTests.test_failed_stop_retains_the_owned_process_until_retry_confirms_exit -v
+```
+
+修正前の `11a2bed` を陰性対照にすると、提案ファイルの4異常パターンは未解決状態が保存されず、新しい改行差テストは正しい配置案を拒否する。これらは固定の応答と合成資料による検証であり、実Junieによる判断精度の評価ではない。LinuxでWindowsのファイルロックを代替した制御フロー検証と、Windows CIによる回帰を区別してPRに記録する。
