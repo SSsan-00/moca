@@ -12,12 +12,14 @@ from ..junie.acp_session import AcpSession
 from ..junie.reply_text import DuplicateJsonKey, load_unique_json, unwrap_json_fence
 
 
+MAX_REPLY_BYTES = 131_072
+
+
 class RuleChat(AcpSession):
     def __init__(self, project, model, effort):
         self.response = []
         self.size = 0
         self.request_info = None
-        self.offered_skill = False
         self.turn_id = None
         self.next_turn = 10
         command = junie_cli.build_command(project, "", None, model=model, effort=effort)
@@ -83,17 +85,12 @@ class RuleChat(AcpSession):
             return True
         if message.get("method") == "session/update" and message.get("params", {}).get("sessionId") == self.session_id:
             update = message["params"].get("update") or {}
-            if update.get("sessionUpdate") == "available_commands_update":
-                self.offered_skill = any(
-                    isinstance(item, dict) and item.get("name") == "harness-optimize-rules"
-                    for item in update.get("availableCommands", [])
-                )
             if self.turn_id is not None and update.get("sessionUpdate") == "agent_message_chunk":
                 content = update.get("content", {})
                 part = content.get("text")
                 if content.get("type") == "text" and isinstance(part, str):
                     self.size += len(part.encode("utf-8"))
-                    if self.size > 131_072:
+                    if self.size > MAX_REPLY_BYTES:
                         raise ValueError("Junieの整理応答が上限を超えました。")
                     self.response.append(part)
         return super()._receive_message(message)
@@ -111,7 +108,6 @@ class RuleChat(AcpSession):
             arrived = self.session_ready if ready else complete
             if arrived:
                 if ready:
-                    # 接続成立と同時に届くコマンド一覧も取り込む。
                     self.advance()
                 return "".join(self.response)
             now = monotonic()

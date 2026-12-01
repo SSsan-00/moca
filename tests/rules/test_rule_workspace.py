@@ -23,7 +23,7 @@ from migration_harness.files import sha256_file
 from migration_harness.junie.reply_text import unwrap_json_fence
 from migration_harness.web.dashboard_settings import save_settings_file
 from migration_harness.rules.rule_workspace import RuleWorkspace, _diff
-from migration_harness.rules.rule_chat import RuleChat, decode_reply
+from migration_harness.rules.rule_chat import MAX_REPLY_BYTES, RuleChat, decode_reply
 
 
 def interrupt_rule_publication(config, action, boundary):
@@ -84,6 +84,8 @@ class RuleReplyTests(unittest.TestCase):
                         self.assertEqual(decode_reply(prefix + text), payload)
 
     def test_plain_or_invalid_replies_are_returned_verbatim(self):
+        mixed = 'Entering **Plan** Mode\n\n{"message":"draft","unresolved":[],"plan":{}}'
+        self.assertEqual(decode_reply(mixed), {"message": mixed})
         for text in (
             "  説明です。\u2028続き\r\n", "\ufeff", "[]", '{"message":1}',
             "\ufeff```json\r\n{invalid}\r\n```",
@@ -101,8 +103,6 @@ class RuleWorkspaceTests(unittest.TestCase):
         sessions = []
 
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, model, effort):
                 self.project = project
                 self.closed = False
@@ -258,8 +258,6 @@ end_line = 1
         fixture = self
 
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, *_):
                 self.project = project
 
@@ -373,6 +371,205 @@ end_line = 1
         self.assertIn("From an external editor.", reopened)
         with self.assertRaisesRegex(ValueError, "採用済みルールの原文"):
             self.send(opened, "preview")
+
+    def test_reworded_mandatory_exception_cannot_be_demoted_without_confirmation(self):
+        self.config_path.write_bytes(self.config_path.read_bytes().replace(
+            b"usage = 'required'", b"usage = 'reference'\ndescription = 'Original purpose'"))
+        original = self.app / "original.md"
+        base = "Required for every export.\nCSV example.\nException: retain audit IDs on retries.\n"
+        original.write_bytes(base.encode())
+        source = "rule-0001.md"
+
+        def plan(core, detail):
+            def parts(numbers):
+                return [{"source": source, "start": n, "end": n} for n in numbers]
+            return {"format_version": 2, "documents": [
+                {"path": "Agent.md", "title": "Core", "parts": parts(core)},
+                {"path": "details/csv.md", "title": "CSV", "description": "When exporting CSV",
+                 "parts": parts(detail)},
+            ]}
+
+        self.apply(self.optimize_with_plan(self.workspace.start(), plan((1, 3), (2,))))
+        settings = self.config_path.read_bytes()
+        draft = self.workspace.start()
+        edited = base.replace("retain audit IDs on retries", "never regenerate audit IDs when retrying")
+        draft = self.send(draft, "edit", source=source, text=edited)
+        draft = self.optimize_with_plan(draft, plan((1,), (2, 3)))
+        with self.assertRaisesRegex(ValueError, "rule-0001.md"):
+            self.send(draft, "preview")
+        self.assertEqual(self.config_path.read_bytes(), settings)
+        self.assertEqual(original.read_bytes(), base.encode())
+        self.assertEqual(self.workspace.file_text(draft["id"], source)["text"], edited)
+
+        # The absence of exact text is not evidence of scope: a safe placement
+        # remains possible without guessing if the whole source is mandatory.
+        whole = {"format_version": 2, "documents": [
+            {"path": "Agent.md", "title": "Core",
+             "parts": [{"source": source, "start": 1, "end": 3}]},
+        ]}
+        self.apply(self.optimize_with_plan(draft, whole))
+        self.assertIn("never regenerate audit IDs", self.run_guidelines("reworded-required"))
+
+    def test_approved_cross_file_exception_is_not_reordered_split_or_retagged(self):
+        policy = self.app / "original.md"
+        export = self.app / "export.md"
+        exception = self.app / "exception.md"
+        policy.write_text("Keep audit IDs stable.\n", encoding="utf-8")
+        export.write_text("CSV export: do not emit a second header.\n", encoding="utf-8")
+        exception.write_text("Override the CSV rule only for a fresh fragment: emit its header.\n", encoding="utf-8")
+        config = self.config_path.read_text(encoding="utf-8").replace("[[units]]", """
+[[project.migration_rules]]
+path = 'export.md'
+usage = 'reference'
+description = 'When migrating CSV exports'
+
+[[project.migration_rules]]
+path = 'exception.md'
+usage = 'reference'
+description = 'When migrating CSV exports'
+
+[[units]]""")
+        self.config_path.write_text(config, encoding="utf-8")
+        original_bytes = {source: source.read_bytes() for source in (policy, export, exception)}
+
+        def part(source):
+            return {"source": f"rule-{source:04}.md", "start": 1, "end": 1}
+
+        core = {"path": "Agent.md", "title": "Core", "parts": [part(1)]}
+        pair = {"path": "details/csv.md", "title": "CSV", "description": "When migrating CSV exports",
+                "parts": [part(2), part(3)]}
+
+        def propose(draft, *documents):
+            return self.optimize_with_plan(draft, {"format_version": 2, "documents": list(documents)})
+
+        accepted = self.apply(propose(self.workspace.start(), core, pair))
+        self.assertTrue(accepted["applied"])
+        settings = self.config_path.read_bytes()
+        draft = self.workspace.start()
+        reversed_pair = {**pair, "parts": pair["parts"][::-1]}
+        split_rule = {**pair, "parts": [part(2)]}
+        split_exception = {**pair, "path": "details/rehearsal.md", "parts": [part(3)],
+                           "description": "Only for rehearsal"}
+        for name, documents in {
+            "split": (core, split_rule, split_exception),
+            "reversed": (core, reversed_pair),
+            "narrowed": (core, {**pair, "description": "Only for rehearsal"}),
+            "broadened": (core, {**pair, "description": "For every migration"}),
+            "promoted": ({**core, "parts": [*core["parts"], *pair["parts"]]},),
+        }.items():
+            with self.subTest(name=name):
+                draft = propose(draft, *documents)
+                with self.assertRaisesRegex(ValueError, "details/csv.md"):
+                    self.send(draft, "preview")
+                self.assertEqual(self.config_path.read_bytes(), settings)
+
+        # An unchanged placement does not make new exception wording equivalent.
+        replacement = "Emit the header for every CSV fragment.\n"
+        edited = self.send(draft, "edit", source=part(3)["source"], text=replacement)
+        edited = propose(edited, core, pair)
+        with self.assertRaisesRegex(ValueError, "details/csv.md"):
+            self.send(edited, "preview")
+        self.assertEqual(self.config_path.read_bytes(), settings)
+        draft = self.send(edited, "edit", source=part(3)["source"], text=original_bytes[exception].decode())
+
+        # Independently check the runtime uses one selected reference and sends the literal
+        # obligations in the established order. A presentation-only rename stays valid.
+        renamed = {**pair, "path": "details/csv-export.md"}
+        self.assertTrue(self.apply(propose(draft, core, renamed))["applied"])
+        loaded = load_config(self.config_path)
+        run = self.root / "cross-file-run"
+        prepare_context(loaded, loaded["units"][0], run)
+        capsule, manifest = load_capsule_manifest(run)
+        detail, = [entry["file"] for entry in manifest["rule_files"] if entry["usage"] == "reference"]
+        selected = render_guidelines(capsule / "materials", manifest, selected=frozenset({detail}))
+        unselected = render_guidelines(capsule / "materials", manifest, selected=frozenset())
+        rule = "CSV export: do not emit a second header."
+        override = "Override the CSV rule only for a fresh fragment: emit its header."
+        self.assertLess(selected.index(rule), selected.index(override))
+        self.assertNotIn(rule, unselected)
+        self.assertNotIn(override, unselected)
+        self.assertIn("When migrating CSV exports", unselected)
+        self.assertEqual({source: source.read_bytes() for source in original_bytes}, original_bytes)
+
+        # Deliberate reclassification of both sources is still available to the operator.
+        draft = self.workspace.start()
+        draft = self.send(draft, "classification", source=part(2)["source"],
+                          usage="reference", description="Explicitly reviewed", confirm_scope=True)
+        with self.assertRaisesRegex(ValueError, "details/csv-export.md"):
+            self.send(draft, "preview")
+        draft = self.send(draft, "classification", source=part(3)["source"],
+                          usage="reference", description="Explicitly reviewed", confirm_scope=True)
+        self.assertTrue(self.apply(draft)["applied"])
+
+    def test_approved_cross_file_details_allow_only_line_ending_changes(self):
+        rule = "CSV export: do not emit a second header."
+        exception = "Override the CSV rule only for a fresh fragment: emit its header."
+        original = self.app / "original.md"
+        extra = self.app / "exception.md"
+        original.write_bytes((rule + "\r\n").encode())
+        extra.write_bytes((exception + "\r\n").encode())
+        originals = {path: path.read_bytes() for path in (original, extra)}
+        config = self.config_path.read_text(encoding="utf-8").replace(
+            "usage = 'required'", "usage = 'reference'\ndescription = 'When migrating CSV exports'")
+        config = config.replace("[[units]]", """
+[[project.migration_rules]]
+path = 'exception.md'
+usage = 'reference'
+description = 'When migrating CSV exports'
+
+[[units]]""")
+        self.config_path.write_text(config, encoding="utf-8")
+        plan = {"format_version": 2, "documents": [
+            {"path": "Agent.md", "title": "Core", "parts": []},
+            {"path": "details/csv.md", "title": "CSV", "description": "When migrating CSV exports",
+             "parts": [{"source": f"rule-{number:04}.md", "start": 1, "end": 1} for number in (1, 2)]},
+        ]}
+        self.apply(self.optimize_with_plan(self.workspace.start(), plan))
+
+        for name, newline in (("lf", "\n"), ("crlf", "\r\n")):
+            with self.subTest(newline=name):
+                body = (exception + newline).encode()
+                draft = self.send(self.workspace.start(), "edit", source="rule-0002.md",
+                                  text=body.decode(), bytes=base64.b64encode(body).decode())
+                ready = self.optimize_with_plan(draft, plan)
+                self.assertTrue(self.apply(ready)["applied"])
+                root = self.workspace.draft(draft["id"])
+                self.assertEqual((root / "sources/rule-0002.md").read_bytes(), body)
+                self.assertEqual((root / "published/sources/rule-0002.md").read_bytes(), body)
+                self.assertEqual((root / "published/sources/rule-0001.md").read_bytes(), originals[original])
+                self.assertEqual(json.loads((root / "published/plan.json").read_bytes()), plan)
+                generated = (root / "published/generated/details/csv.md").read_bytes()
+                self.assertLess(generated.index(originals[original]), generated.index(body))
+
+                loaded = load_config(self.config_path)
+                run = self.root / f"cross-file-newlines-{name}"
+                prepare_context(loaded, loaded["units"][0], run)
+                capsule, manifest = load_capsule_manifest(run)
+                detail, = [entry["file"] for entry in manifest["rule_files"] if entry["usage"] == "reference"]
+                material = (capsule / "materials" / detail).read_bytes()
+                self.assertLess(material.index(originals[original]), material.index(body))
+                selected = render_guidelines(capsule / "materials", manifest, selected=frozenset({detail}))
+                unselected = render_guidelines(capsule / "materials", manifest, selected=frozenset())
+                self.assertLess(selected.index(rule), selected.index(exception))
+                self.assertNotIn(rule, unselected)
+                self.assertNotIn(exception, unselected)
+                self.assertIn("When migrating CSV exports", unselected)
+                self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+
+        settings = self.config_path.read_bytes()
+        for name, changed in (
+            ("wording", exception.replace("only for a fresh fragment", "for every fragment")),
+            ("whitespace", exception.replace("fresh fragment", "fresh  fragment")),
+        ):
+            with self.subTest(change=name):
+                body = (changed + "\r\n").encode()
+                draft = self.send(self.workspace.start(), "edit", source="rule-0002.md",
+                                  text=body.decode(), bytes=base64.b64encode(body).decode())
+                draft = self.optimize_with_plan(draft, plan)
+                with self.assertRaisesRegex(ValueError, "details/csv.md"):
+                    self.send(draft, "preview")
+                self.assertEqual(self.config_path.read_bytes(), settings)
+                self.assertEqual({path: path.read_bytes() for path in originals}, originals)
 
     def test_failed_final_state_write_never_exposes_new_markdown_at_the_old_revision(self):
         original_toml = self.config_path.read_bytes()
@@ -1099,8 +1296,6 @@ end_line = 1
         workspace = self.workspace
 
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, *_):
                 self.project = project
 
@@ -1144,7 +1339,6 @@ end_line = 1
         with patch("migration_harness.rules.rule_workspace.RuleChat", autospec=True) as connect:
             chat = connect.return_value
             chat.project = self.workspace.draft(draft["id"]) / "junie"
-            chat.offered_skill = True
             chat.wait.return_value = json.dumps(answer)
             for action, language, tone in (("message", "ja", "neutral"), ("optimize", "en", "custom"),
                                            ("message", "ja", "polite")):
@@ -1163,7 +1357,11 @@ end_line = 1
                     quoted = json.dumps(custom, ensure_ascii=False)
                     self.assertNotIn(quoted, data)
                     if tone == "custom":
-                        self.assertTrue(guidance.startswith("/harness-optimize-rules "))
+                        self.assertRegex(guidance, r"^Write the proposal as a single UTF-8 JSON object to the new file rule-proposal-[a-f0-9]{32}\.json\.")
+                        self.assertIn("a final newline is not an additional line", guidance)
+                        self.assertNotIn("/harness-optimize-rules", guidance)
+                        self.assertIn("# ダッシュボードのルール整理", guidance)
+                        self.assertIn("produce one JSON object", guidance)
                         self.assertIn("'message' フィールドの説明文だけを英語", guidance)
                         self.assertIn(quoted, guidance)
                         self.assertNotIn("in Japanese", guidance)
@@ -1171,12 +1369,210 @@ end_line = 1
                         self.assertNotIn(quoted, guidance)
                         self.assertIn("in Japanese" if tone == "neutral" else "丁寧に", guidance)
             connect.assert_called_once()
+            skill = Path(".junie/skills/harness-optimize-rules/SKILL.md")
+            staged = chat.project / skill
+            self.assertEqual(staged.read_bytes(), (Path(__file__).resolve().parents[2] / skill).read_bytes())
+            self.assertEqual(list(staged.parent.iterdir()), [staged])
+
+    def test_optimize_reads_only_the_current_proposal_file(self):
+        fixture = self
+        body = '{"message":"candidate","unresolved":[]}'
+        expected_path = None
+
+        class FakeChat:
+            def __init__(self, project, *_):
+                self.project = project
+
+            def begin(self, prompt):
+                nonlocal expected_path
+                filename = prompt.split("to the new file ", 1)[1].split(".json.", 1)[0] + ".json"
+                expected_path = self.project / filename
+                # An unrelated/stale proposal must not control the turn.
+                (self.project / "rule-proposal-old.json").write_text('{"message":"stale","unresolved":[]}',
+                                                                     encoding="utf-8")
+                expected_path.write_text(fixture.proposal_bytes, encoding="utf-8")
+                fixture.assertIn('"line_count": 2', prompt)
+
+            def wait(self, *, ready=False, **_):
+                return "" if ready else 'Entering **Plan** Mode\n\n' + body
+
+            def shutdown(self):
+                pass
+
+        before = self.config_path.read_bytes()
+        cases = (
+            (body, "candidate", False),
+            ('{"message":"malformed","unresolved":[],"unresolved":[]}', None, True),
+        )
+        with patch("migration_harness.rules.rule_workspace.RuleChat", FakeChat):
+            for file_contents, expected_message, unresolved in cases:
+                with self.subTest(file_contents=file_contents):
+                    self.proposal_bytes = file_contents
+                    draft = self.workspace.start()
+                    self.send(draft, "optimize", text="Review")
+                    if (worker := self.workspace.worker):
+                        worker.join(3)
+                        self.assertFalse(worker.is_alive())
+                    state = self.workspace.snapshot(draft["id"])
+                    self.assertEqual(bool(state["unresolved"]), unresolved)
+                    if expected_message:
+                        self.assertEqual(state["messages"][-1]["text"], expected_message)
+                    self.assertIsNotNone(expected_path)
+                    self.assertFalse(expected_path.exists())
+                    self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_unreadable_proposal_file_holds_review_after_restart_until_valid_reply(self):
+        original = self.app / "original.md"
+        original_bytes = original.read_bytes()
+        open_file = Path.open
+        proposal_file = None
+        failure = None
+
+        class FakeChat:
+            def __init__(self, project, *_):
+                self.project = project
+
+            def begin(self, prompt):
+                nonlocal proposal_file
+                filename = prompt.split("to the new file ", 1)[1].split(".json.", 1)[0] + ".json"
+                proposal_file = self.project / filename
+                if failure == "not-file":
+                    proposal_file.mkdir()
+                    return
+                answer = {"message": "Reviewed", "unresolved": []}
+                if failure:
+                    answer = {"message": "Review needs a decision", "unresolved": ["Confirm the exception."]}
+                if failure == "too-large":
+                    answer["message"] = "x" * MAX_REPLY_BYTES
+                data = b"\xff" if failure == "invalid-utf8" else json.dumps(answer).encode()
+                proposal_file.write_bytes(data)
+
+            def wait(self, *, ready=False, **_):
+                return "" if ready else '{"message":"Conversation is not the proposal","unresolved":[]}'
+
+            def shutdown(self):
+                pass
+
+        def read_proposal(path, *args, **kwargs):
+            mode = args[0] if args else kwargs.get("mode", "r")
+            if failure == "read-error" and path == proposal_file and "r" in mode:
+                raise OSError("proposal read failed")
+            return open_file(path, *args, **kwargs)
+
+        def ask(draft):
+            self.send(draft, "message", text="Review the rule and its exception")
+            if worker := self.workspace.worker:
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+            return self.workspace.snapshot(draft["id"])
+
+        with patch("migration_harness.rules.rule_workspace.RuleChat", FakeChat), patch.object(Path, "open", read_proposal):
+            for case in ("invalid-utf8", "too-large", "read-error", "not-file"):
+                with self.subTest(failure=case):
+                    failure = case
+                    settings = self.config_path.read_bytes()
+                    draft = self.send(self.workspace.start(), "preview")
+                    old_preview = draft["preview"]["token"]
+                    draft_file = self.workspace.draft(draft["id"]) / "sources/rule-0001.md"
+                    draft_bytes = draft_file.read_bytes()
+                    failed = ask(draft)
+                    self.assertTrue(failed["unresolved"])
+                    self.assertNotIn("preview", failed)
+
+                    self.workspace.close()
+                    self.workspace = RuleWorkspace(self.config)
+                    self.addCleanup(self.workspace.close)
+                    reopened = self.workspace.snapshot(draft["id"])
+                    self.assertEqual(reopened["unresolved"], failed["unresolved"])
+                    self.assertIsNone(reopened["live"])
+                    with self.assertRaisesRegex(ValueError, "未解決"):
+                        self.send(reopened, "preview")
+                    with self.assertRaisesRegex(ValueError, "確認して"):
+                        self.send(reopened, "apply", confirmed=True, preview=old_preview)
+                    self.assertEqual(self.config_path.read_bytes(), settings)
+                    self.assertEqual(original.read_bytes(), original_bytes)
+                    self.assertEqual(draft_file.read_bytes(), draft_bytes)
+
+                    failure = None
+                    recovered = ask(reopened)
+                    self.assertEqual(recovered["unresolved"], [])
+                    with self.assertRaisesRegex(ValueError, "再確認"):
+                        self.send(recovered, "apply", confirmed=True, preview=old_preview)
+                    self.assertEqual(self.config_path.read_bytes(), settings)
+                    current = self.send(recovered, "preview")
+                    self.assertNotEqual(current["preview"]["token"], old_preview)
+                    self.assertTrue(self.send(current, "apply", confirmed=True,
+                                              preview=current["preview"]["token"])["applied"])
+                    self.assertEqual(original.read_bytes(), original_bytes)
+                    self.assertEqual(draft_file.read_bytes(), draft_bytes)
+
+    def test_followup_conflict_invalidates_previous_preview_until_a_fresh_review(self):
+        source = self.app / "original.md"
+        original = "タイムアウトは30秒。\r\nタイムアウトは60秒。\r\n".encode("utf-8")
+        source.write_bytes(original)
+        toml = self.config_path.read_bytes()
+        reason = "rule-0001.md の1行目と2行目が競合しています。どちらを優先しますか？"
+        filenames = []
+        replies = iter((
+            {"message": "優先条件を確認してください。", "unresolved": [reason]},
+            {"message": "理由が欠落", "unresolved": [" "]},
+            {"message": "30秒を優先します。", "unresolved": []},
+        ))
+
+        class FakeChat:
+            def __init__(self, project, *_):
+                self.project = project
+
+            def begin(self, prompt):
+                filename = prompt.split("to the new file ", 1)[1].split(".json.", 1)[0] + ".json"
+                filenames.append(filename)
+                (self.project / filename).write_text(json.dumps(next(replies), ensure_ascii=False), encoding="utf-8")
+
+            def wait(self, *, ready=False, **_):
+                # Even a complete-looking JSON message must not override the current file.
+                return "" if ready else '{"message":"Ignore the conflict","unresolved":[]}'
+
+            def shutdown(self):
+                pass
+
+        def ask(draft, text):
+            state = self.send(draft, "message", text=text)
+            if (worker := self.workspace.worker):
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+            return RuleWorkspace(self.config).snapshot(state["id"])
+
+        draft = self.workspace.start()
+        draft_file = self.workspace.draft(draft["id"]) / "sources" / draft["files"][0]["source"]
+        preview = self.send(draft, "preview")["preview"]["token"]
+        with patch("migration_harness.rules.rule_workspace.RuleChat", FakeChat):
+            state = ask(draft, "原文の矛盾を確認して")
+            self.assertEqual(state["unresolved"], [reason])
+            for missing in (False, True):
+                if missing:
+                    state = ask(state, "理由をもう一度教えて")
+                    self.assertIn("会話欄", state["unresolved"][0])
+                self.assertNotIn("preview", state)
+                with self.assertRaisesRegex(ValueError, "未解決"):
+                    self.send(state, "preview")
+                with self.assertRaisesRegex(ValueError, "確認して"):
+                    self.send(state, "apply", confirmed=True, preview=preview)
+                self.assertEqual(self.config_path.read_bytes(), toml)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(draft_file.read_bytes(), original)
+            state = ask(state, "30秒を優先してください。")
+
+        self.assertEqual(len(set(filenames)), 3)
+        self.assertEqual(state["unresolved"], [])
+        with self.assertRaisesRegex(ValueError, "再確認"):
+            self.send(state, "apply", confirmed=True, preview=preview)
+        self.assertEqual(self.config_path.read_bytes(), toml)
+        self.assertTrue(self.apply(state)["applied"])
+        self.assertEqual(source.read_bytes(), original)
 
     def test_stop_between_reply_and_commit_does_not_save_proposal(self):
         entered, release = Event(), Event()
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, *_):
                 self.project = project
 
@@ -1243,13 +1639,17 @@ for raw in sys.stdin:
         elif mode == "response":
             send(id=key, result={"stopReason": "refusal"})
         else:
+            if mode == "proposal-read":
+                prompt = request["params"]["prompt"][0]["text"]
+                filename = prompt.split("to the new file ", 1)[1].split(".json.", 1)[0] + ".json"
+                Path(filename).write_bytes(bytes([255]))
             send(method="session/update", params={"sessionId": "rule-fixture", "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text",
                     "text": '{"message":"fixture answer","unresolved":[]}'}}})
             send(id=key, result={"stopReason": "end_turn"})
 time.sleep(20)
 """
-        for mode in ("stop", "initialize", "initial-write", "response"):
+        for mode in ("stop", "initialize", "initial-write", "response", "proposal-read"):
             with self.subTest(mode=mode):
                 original = self.config_path.read_bytes()
                 draft, other = self.workspace.start(), self.workspace.start()
@@ -1318,6 +1718,10 @@ time.sleep(20)
                         self.assertIn("fixture owned process did not stop", held["stop_error"])
                         self.assertEqual(self.workspace.snapshot()["stop_error"], held["stop_error"])
                         self.assertEqual(self.workspace.snapshot(other["id"])["stop_error"], held["stop_error"])
+                        if mode == "proposal-read":
+                            self.assertTrue(held["unresolved"])
+                            self.assertEqual(RuleWorkspace(self.config).snapshot(draft["id"])["unresolved"],
+                                             held["unresolved"])
                         for data, intent, fields in (
                             (held, "message", {"text": "unsafe retry"}),
                             (held, "model", {"model": "other", "effort": "medium"}),
@@ -1340,6 +1744,10 @@ time.sleep(20)
                         self.assertIsNotNone(launched[0].poll())
                         self.assertNotIn("stop_error", resumed)
                         self.assertIsNone(self.workspace.chat)
+                        if mode == "proposal-read":
+                            self.assertEqual(resumed["unresolved"], held["unresolved"])
+                            with self.assertRaisesRegex(ValueError, "未解決"):
+                                self.send(resumed, "preview")
                         self.send(resumed, "message", text="after confirmed stop")
                         worker = self.workspace.worker
                         if worker is not None:
@@ -1347,6 +1755,7 @@ time.sleep(20)
                         self.assertIsNone(self.workspace.worker)
                         self.assertEqual(len(launched), 2)
                         self.assertEqual(self.workspace.snapshot(draft["id"])["messages"][-1]["text"], "fixture answer")
+                        self.assertEqual(self.workspace.snapshot(draft["id"])["unresolved"], [])
                     finally:
                         may_stop.set()
                         self.workspace.close()
@@ -1566,6 +1975,5 @@ for line in sys.stdin:
                 for word in ("utf-8:日本語🍣", "cp932:伝票を表示", "utf-8-sig:再確認"):
                     chat.begin(word)
                     self.assertEqual(chat.wait(cancelled=control, publish=update), word)
-                self.assertTrue(chat.offered_skill)
             finally:
                 chat.shutdown()

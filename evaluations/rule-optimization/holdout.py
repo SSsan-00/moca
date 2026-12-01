@@ -52,7 +52,7 @@ def prepare(root, scenario):
         (root / "app" / name).write_bytes(body.encode())
     (app / "fixture.php").write_bytes(b"<?php echo 'synthetic sample';\n")
     (root / "harness.local.toml").write_bytes(CONFIG.encode())
-    shutil.copytree(REPO / ".junie/skills/harness-optimize-rules", root / ".junie/skills/harness-optimize-rules")
+    shutil.copytree(REPO / "evaluations/rule-optimization/cli-skill", root / ".junie/skills/harness-optimize-rules")
     tools = root / "tools"
     tools.mkdir()
     for name in ("rule_review.py", "rule_usage.py", "rule_pack.py", "rule_meaning.py"):
