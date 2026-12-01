@@ -84,6 +84,8 @@ class RuleReplyTests(unittest.TestCase):
                         self.assertEqual(decode_reply(prefix + text), payload)
 
     def test_plain_or_invalid_replies_are_returned_verbatim(self):
+        mixed = 'Entering **Plan** Mode\n\n{"message":"draft","unresolved":[],"plan":{}}'
+        self.assertEqual(decode_reply(mixed), {"message": mixed})
         for text in (
             "  説明です。\u2028続き\r\n", "\ufeff", "[]", '{"message":1}',
             "\ufeff```json\r\n{invalid}\r\n```",
@@ -101,8 +103,6 @@ class RuleWorkspaceTests(unittest.TestCase):
         sessions = []
 
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, model, effort):
                 self.project = project
                 self.closed = False
@@ -258,8 +258,6 @@ end_line = 1
         fixture = self
 
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, *_):
                 self.project = project
 
@@ -1099,8 +1097,6 @@ end_line = 1
         workspace = self.workspace
 
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, *_):
                 self.project = project
 
@@ -1144,7 +1140,6 @@ end_line = 1
         with patch("migration_harness.rules.rule_workspace.RuleChat", autospec=True) as connect:
             chat = connect.return_value
             chat.project = self.workspace.draft(draft["id"]) / "junie"
-            chat.offered_skill = True
             chat.wait.return_value = json.dumps(answer)
             for action, language, tone in (("message", "ja", "neutral"), ("optimize", "en", "custom"),
                                            ("message", "ja", "polite")):
@@ -1163,7 +1158,11 @@ end_line = 1
                     quoted = json.dumps(custom, ensure_ascii=False)
                     self.assertNotIn(quoted, data)
                     if tone == "custom":
-                        self.assertTrue(guidance.startswith("/harness-optimize-rules "))
+                        self.assertRegex(guidance, r"^Write the proposal as a single UTF-8 JSON object to the new file rule-proposal-[a-f0-9]{32}\.json\.")
+                        self.assertIn("a final newline is not an additional line", guidance)
+                        self.assertNotIn("/harness-optimize-rules", guidance)
+                        self.assertIn("# ダッシュボードのルール整理", guidance)
+                        self.assertIn("produce one JSON object", guidance)
                         self.assertIn("'message' フィールドの説明文だけを英語", guidance)
                         self.assertIn(quoted, guidance)
                         self.assertNotIn("in Japanese", guidance)
@@ -1176,11 +1175,56 @@ end_line = 1
             self.assertEqual(staged.read_bytes(), (Path(__file__).resolve().parents[2] / skill).read_bytes())
             self.assertEqual(list(staged.parent.iterdir()), [staged])
 
+    def test_optimize_reads_only_the_current_proposal_file(self):
+        fixture = self
+        body = '{"message":"candidate","unresolved":[]}'
+        expected_path = None
+
+        class FakeChat:
+            def __init__(self, project, *_):
+                self.project = project
+
+            def begin(self, prompt):
+                nonlocal expected_path
+                filename = prompt.split("to the new file ", 1)[1].split(".json.", 1)[0] + ".json"
+                expected_path = self.project / filename
+                # An unrelated/stale proposal must not control the turn.
+                (self.project / "rule-proposal-old.json").write_text('{"message":"stale","unresolved":[]}',
+                                                                     encoding="utf-8")
+                expected_path.write_text(fixture.proposal_bytes, encoding="utf-8")
+                fixture.assertIn('"line_count": 2', prompt)
+
+            def wait(self, *, ready=False, **_):
+                return "" if ready else 'Entering **Plan** Mode\n\n' + body
+
+            def shutdown(self):
+                pass
+
+        before = self.config_path.read_bytes()
+        cases = (
+            (body, "candidate", False),
+            ('{"message":"malformed","unresolved":[],"unresolved":[]}', None, True),
+        )
+        with patch("migration_harness.rules.rule_workspace.RuleChat", FakeChat):
+            for file_contents, expected_message, unresolved in cases:
+                with self.subTest(file_contents=file_contents):
+                    self.proposal_bytes = file_contents
+                    draft = self.workspace.start()
+                    self.send(draft, "optimize", text="Review")
+                    if (worker := self.workspace.worker):
+                        worker.join(3)
+                        self.assertFalse(worker.is_alive())
+                    state = self.workspace.snapshot(draft["id"])
+                    self.assertEqual(bool(state["unresolved"]), unresolved)
+                    if expected_message:
+                        self.assertEqual(state["messages"][-1]["text"], expected_message)
+                    self.assertIsNotNone(expected_path)
+                    self.assertFalse(expected_path.exists())
+                    self.assertEqual(self.config_path.read_bytes(), before)
+
     def test_stop_between_reply_and_commit_does_not_save_proposal(self):
         entered, release = Event(), Event()
         class FakeChat:
-            offered_skill = False
-
             def __init__(self, project, *_):
                 self.project = project
 
@@ -1570,6 +1614,5 @@ for line in sys.stdin:
                 for word in ("utf-8:日本語🍣", "cp932:伝票を表示", "utf-8-sig:再確認"):
                     chat.begin(word)
                     self.assertEqual(chat.wait(cancelled=control, publish=update), word)
-                self.assertTrue(chat.offered_skill)
             finally:
                 chat.shutdown()
