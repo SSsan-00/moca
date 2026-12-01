@@ -410,6 +410,97 @@ end_line = 1
         self.apply(self.optimize_with_plan(draft, whole))
         self.assertIn("never regenerate audit IDs", self.run_guidelines("reworded-required"))
 
+    def test_approved_cross_file_exception_is_not_reordered_split_or_retagged(self):
+        policy = self.app / "original.md"
+        export = self.app / "export.md"
+        exception = self.app / "exception.md"
+        policy.write_text("Keep audit IDs stable.\n", encoding="utf-8")
+        export.write_text("CSV export: do not emit a second header.\n", encoding="utf-8")
+        exception.write_text("Override the CSV rule only for a fresh fragment: emit its header.\n", encoding="utf-8")
+        config = self.config_path.read_text(encoding="utf-8").replace("[[units]]", """
+[[project.migration_rules]]
+path = 'export.md'
+usage = 'reference'
+description = 'When migrating CSV exports'
+
+[[project.migration_rules]]
+path = 'exception.md'
+usage = 'reference'
+description = 'When migrating CSV exports'
+
+[[units]]""")
+        self.config_path.write_text(config, encoding="utf-8")
+        original_bytes = {source: source.read_bytes() for source in (policy, export, exception)}
+
+        def part(source):
+            return {"source": f"rule-{source:04}.md", "start": 1, "end": 1}
+
+        core = {"path": "Agent.md", "title": "Core", "parts": [part(1)]}
+        pair = {"path": "details/csv.md", "title": "CSV", "description": "When migrating CSV exports",
+                "parts": [part(2), part(3)]}
+
+        def propose(draft, *documents):
+            return self.optimize_with_plan(draft, {"format_version": 2, "documents": list(documents)})
+
+        accepted = self.apply(propose(self.workspace.start(), core, pair))
+        self.assertTrue(accepted["applied"])
+        settings = self.config_path.read_bytes()
+        draft = self.workspace.start()
+        reversed_pair = {**pair, "parts": pair["parts"][::-1]}
+        split_rule = {**pair, "parts": [part(2)]}
+        split_exception = {**pair, "path": "details/rehearsal.md", "parts": [part(3)],
+                           "description": "Only for rehearsal"}
+        for name, documents in {
+            "split": (core, split_rule, split_exception),
+            "reversed": (core, reversed_pair),
+            "narrowed": (core, {**pair, "description": "Only for rehearsal"}),
+            "broadened": (core, {**pair, "description": "For every migration"}),
+            "promoted": ({**core, "parts": [*core["parts"], *pair["parts"]]},),
+        }.items():
+            with self.subTest(name=name):
+                draft = propose(draft, *documents)
+                with self.assertRaisesRegex(ValueError, "details/csv.md"):
+                    self.send(draft, "preview")
+                self.assertEqual(self.config_path.read_bytes(), settings)
+
+        # An unchanged placement does not make new exception wording equivalent.
+        replacement = "Emit the header for every CSV fragment.\n"
+        edited = self.send(draft, "edit", source=part(3)["source"], text=replacement)
+        edited = propose(edited, core, pair)
+        with self.assertRaisesRegex(ValueError, "details/csv.md"):
+            self.send(edited, "preview")
+        self.assertEqual(self.config_path.read_bytes(), settings)
+        draft = self.send(edited, "edit", source=part(3)["source"], text=original_bytes[exception].decode())
+
+        # Independently check the runtime uses one selected reference and sends the literal
+        # obligations in the established order. A presentation-only rename stays valid.
+        renamed = {**pair, "path": "details/csv-export.md"}
+        self.assertTrue(self.apply(propose(draft, core, renamed))["applied"])
+        loaded = load_config(self.config_path)
+        run = self.root / "cross-file-run"
+        prepare_context(loaded, loaded["units"][0], run)
+        capsule, manifest = load_capsule_manifest(run)
+        detail, = [entry["file"] for entry in manifest["rule_files"] if entry["usage"] == "reference"]
+        selected = render_guidelines(capsule / "materials", manifest, selected=frozenset({detail}))
+        unselected = render_guidelines(capsule / "materials", manifest, selected=frozenset())
+        rule = "CSV export: do not emit a second header."
+        override = "Override the CSV rule only for a fresh fragment: emit its header."
+        self.assertLess(selected.index(rule), selected.index(override))
+        self.assertNotIn(rule, unselected)
+        self.assertNotIn(override, unselected)
+        self.assertIn("When migrating CSV exports", unselected)
+        self.assertEqual({source: source.read_bytes() for source in original_bytes}, original_bytes)
+
+        # Deliberate reclassification of both sources is still available to the operator.
+        draft = self.workspace.start()
+        draft = self.send(draft, "classification", source=part(2)["source"],
+                          usage="reference", description="Explicitly reviewed", confirm_scope=True)
+        with self.assertRaisesRegex(ValueError, "details/csv-export.md"):
+            self.send(draft, "preview")
+        draft = self.send(draft, "classification", source=part(3)["source"],
+                          usage="reference", description="Explicitly reviewed", confirm_scope=True)
+        self.assertTrue(self.apply(draft)["applied"])
+
     def test_failed_final_state_write_never_exposes_new_markdown_at_the_old_revision(self):
         original_toml = self.config_path.read_bytes()
         original_rules = (self.app / "original.md").read_bytes()

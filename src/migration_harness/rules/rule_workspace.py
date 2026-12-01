@@ -708,6 +708,7 @@ class RuleWorkspace:
         accepted = state.get("accepted_plan")
         if accepted is None:
             return
+        self._verify_accepted_detail_groups(path, state, accepted, plan, texts)
         allowed = self._accepted_required(state) & detailed
         for source in allowed:
             old = _decode(safe_target(path, Path("baseline") / source).read_bytes()).splitlines(keepends=True)
@@ -732,6 +733,35 @@ class RuleWorkspace:
                     "原文全体を必須にするか、適用範囲を確認して原文の分類を明示してください。")
             if old_required - new_required:
                 raise ValueError("採用済みの必須行を詳細へ移す案は自動反映できません。原文の分類を明示して確認してください。")
+
+    @staticmethod
+    def _verify_accepted_detail_groups(path, state, accepted, plan, texts):
+        def placement(document):
+            return (document.get("description"), document["title"],
+                    tuple((part["source"], part["start"], part["end"]) for part in document["parts"]))
+
+        overrides = set(state.get("classified_sources", []))
+        proposed = {placement(doc) for doc in plan["documents"] if doc["path"] != "Agent.md"}
+        originals = {}
+        for doc in accepted["documents"]:
+            if doc["path"] == "Agent.md":
+                continue
+            signature = placement(doc)
+            spans = signature[-1]
+            sources = {source for source, _, _ in spans}
+            if len(sources) < 2 or sources <= overrides:
+                continue
+            # Every line may still be present while the exception is no longer read with its rule.
+            if signature in proposed:
+                for source in sources - originals.keys():
+                    data = safe_target(path, Path("baseline") / source).read_bytes()
+                    originals[source] = _decode(data).splitlines(keepends=True)
+                if all(originals[source][start - 1:end] == texts[source][start - 1:end]
+                       for source, start, end in spans):
+                    continue
+            raise ValueError(
+                f"{doc['path']}: 採用済みの複数原文の詳細について、本文・配置順・読む条件が同じと確認できません。"
+                "元の組み合わせを維持するか、適用範囲を見直して関連する全原文の分類を明示してください。")
 
     @staticmethod
     def _original_target(project_root, origin):
