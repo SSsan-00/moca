@@ -1222,6 +1222,70 @@ end_line = 1
                     self.assertFalse(expected_path.exists())
                     self.assertEqual(self.config_path.read_bytes(), before)
 
+    def test_followup_conflict_invalidates_previous_preview_until_a_fresh_review(self):
+        source = self.app / "original.md"
+        original = "タイムアウトは30秒。\r\nタイムアウトは60秒。\r\n".encode("utf-8")
+        source.write_bytes(original)
+        toml = self.config_path.read_bytes()
+        reason = "rule-0001.md の1行目と2行目が競合しています。どちらを優先しますか？"
+        filenames = []
+        replies = iter((
+            {"message": "優先条件を確認してください。", "unresolved": [reason]},
+            {"message": "理由が欠落", "unresolved": [" "]},
+            {"message": "30秒を優先します。", "unresolved": []},
+        ))
+
+        class FakeChat:
+            def __init__(self, project, *_):
+                self.project = project
+
+            def begin(self, prompt):
+                filename = prompt.split("to the new file ", 1)[1].split(".json.", 1)[0] + ".json"
+                filenames.append(filename)
+                (self.project / filename).write_text(json.dumps(next(replies), ensure_ascii=False), encoding="utf-8")
+
+            def wait(self, *, ready=False, **_):
+                # Even a complete-looking JSON message must not override the current file.
+                return "" if ready else '{"message":"Ignore the conflict","unresolved":[]}'
+
+            def shutdown(self):
+                pass
+
+        def ask(draft, text):
+            state = self.send(draft, "message", text=text)
+            if (worker := self.workspace.worker):
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+            return RuleWorkspace(self.config).snapshot(state["id"])
+
+        draft = self.workspace.start()
+        draft_file = self.workspace.draft(draft["id"]) / "sources" / draft["files"][0]["source"]
+        preview = self.send(draft, "preview")["preview"]["token"]
+        with patch("migration_harness.rules.rule_workspace.RuleChat", FakeChat):
+            state = ask(draft, "原文の矛盾を確認して")
+            self.assertEqual(state["unresolved"], [reason])
+            for missing in (False, True):
+                if missing:
+                    state = ask(state, "理由をもう一度教えて")
+                    self.assertIn("会話欄", state["unresolved"][0])
+                self.assertNotIn("preview", state)
+                with self.assertRaisesRegex(ValueError, "未解決"):
+                    self.send(state, "preview")
+                with self.assertRaisesRegex(ValueError, "確認して"):
+                    self.send(state, "apply", confirmed=True, preview=preview)
+                self.assertEqual(self.config_path.read_bytes(), toml)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(draft_file.read_bytes(), original)
+            state = ask(state, "30秒を優先してください。")
+
+        self.assertEqual(len(set(filenames)), 3)
+        self.assertEqual(state["unresolved"], [])
+        with self.assertRaisesRegex(ValueError, "再確認"):
+            self.send(state, "apply", confirmed=True, preview=preview)
+        self.assertEqual(self.config_path.read_bytes(), toml)
+        self.assertTrue(self.apply(state)["applied"])
+        self.assertEqual(source.read_bytes(), original)
+
     def test_stop_between_reply_and_commit_does_not_save_proposal(self):
         entered, release = Event(), Event()
         class FakeChat:

@@ -1274,7 +1274,12 @@
             </section>
             <section aria-labelledby="rules-preview-title">
               <h3 id="rules-preview-title">確認・反映</h3>
-              <p id="rules-unresolved"></p>
+              <div role="status">
+                <div id="rules-unresolved" hidden>
+                  <strong>要確認</strong>
+                  <ul id="rules-unresolved-list"></ul>
+                </div>
+              </div>
               <button type="button" id="rules-preview">編集を完了して差分を確認</button>
               <div id="rules-review" hidden>
                 <details open><summary>原文と下書きの差分</summary><div id="rules-text-diff" class="rule-diff"></div></details>

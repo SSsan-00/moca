@@ -116,7 +116,8 @@
     for (const id of ["sources", "drafts", "retry-stop"]) node(id).disabled = busy;
     node("start").disabled = busy || !!stopError;
     for (const id of ["optimize", "save-classification", "preview", "apply"]) {
-      node(id).disabled = busy || !!stopError || draft?.live?.status === "running";
+      node(id).disabled = busy || !!stopError || draft?.live?.status === "running"
+        || (["preview", "apply"].includes(id) && Boolean(draft?.unresolved.length));
     }
   }
   const request = async (query, action) => {
@@ -172,10 +173,13 @@
     syncSend();
     const conflicts = data.files.filter(file => file.external_conflict).map(file => file.name);
     const unresolved = conflicts.length ? [`外部変更と競合：${conflicts.join("、")}`, ...data.unresolved] : data.unresolved;
-    node("unresolved").textContent = unresolved.join("／");
+    node("unresolved").hidden = !unresolved.length;
+    node("unresolved-list").replaceChildren(...unresolved.map(text => Object.assign(document.createElement("li"), {
+      textContent: text,
+    })));
     node("stop").hidden = !running;
     const preview = data.preview;
-    node("review").hidden = !preview;
+    node("review").hidden = !preview || Boolean(data.unresolved.length);
     token = preview?.token;
     renderDiff(preview?.text_diff);
     renderApplication(preview);

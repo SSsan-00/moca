@@ -43,6 +43,9 @@ Preserve all existing text unless the user explicitly agrees to a wording change
 conditions, exceptions, and precedence; do not resolve contradictions by guessing. For each reply
 produce one JSON object in the specified output, with no prose or Markdown around the JSON. Include
 a user-facing 'message' and an 'unresolved' array of strings listing still-unresolved issues.
+If a decision needs the operator, finish this turn with the question in 'unresolved': identify the
+conflicting source(s), line(s) when known, and what the operator must decide. Do not stop with only
+a chat message or wait for a reply inside the turn. Omit 'plan' and 'edit' while the decision is open.
 If proposing a wording change add 'edit': {'source': 'rule-NNNN.md' or 'new', 'name': 'name.md',
 'text': complete UTF-8 Markdown}. Do not write the draft. For an optional whole-draft organization
 proposal add 'plan': {'format_version': 2, 'documents': [{'path': 'Agent.md' or 'details/name.md',
@@ -576,32 +579,34 @@ class RuleWorkspace:
             if accepted:
                 _json(safe_target(workspace, Path("accepted-plan.json")), accepted)
             prompt = self._prompt(path, state, text, line_counts)
-            result = None
+            # ACP message chunks may mix planning prose with JSON, including during follow-up turns.
+            result = Path(f"rule-proposal-{uuid4().hex}.json")
+            output_instruction = (
+                f"Write the proposal as a single UTF-8 JSON object to the new file {result.name}. "
+                "Use the direct file editor; do not use the shell or edit any other file. "
+                "Write this file even if the only result is unresolved questions. "
+                "This output is only a proposal, not a change to the draft or settings."
+            )
             if optimize:
-                # ACP may stream planning prose as agent messages; keep the proposal on a separate path.
-                result = Path(f"rule-proposal-{uuid4().hex}.json")
                 skill = harness_asset(".junie/skills/harness-optimize-rules/SKILL.md").read_text(encoding="utf-8")
-                prompt = (
-                    f"Write the proposal as a single UTF-8 JSON object to the new file {result.name}. "
-                    "Use the direct file editor; do not use the shell or edit any other file. "
-                    "This output is only a proposal, not a change to the draft or settings. "
-                    "Use each supplied line_count as the last allowable physical line number; "
+                output_instruction += (
+                    " Use each supplied line_count as the last allowable physical line number; "
                     "a final newline is not an additional line.\n\n"
-                    f"Rule organization guidance:\n{skill}\n\n{prompt}"
+                    f"Rule organization guidance:\n{skill}"
                 )
+            prompt = output_instruction + "\n\n" + prompt
             self.chat.begin(prompt)
             reply = self.chat.wait(cancelled=self.cancelled, publish=publish)
-            if result is not None:
-                output = safe_target(workspace, result)
-                if output.exists():
-                    if not output.is_file():
-                        raise ValueError("Junieの提案が通常ファイルではありません。")
-                    with output.open("rb") as stream:
-                        data = stream.read(MAX_REPLY_BYTES + 1)
-                    if len(data) > MAX_REPLY_BYTES:
-                        raise ValueError("Junieの整理応答が上限を超えました。")
-                    reply = data.decode("utf-8-sig")
-                    output.unlink()
+            output = safe_target(workspace, result)
+            if output.exists():
+                if not output.is_file():
+                    raise ValueError("Junieの提案が通常ファイルではありません。")
+                with output.open("rb") as stream:
+                    data = stream.read(MAX_REPLY_BYTES + 1)
+                if len(data) > MAX_REPLY_BYTES:
+                    raise ValueError("Junieの整理応答が上限を超えました。")
+                reply = data.decode("utf-8-sig")
+                output.unlink()
             try:
                 answer = decode_reply(reply)
             except DuplicateJsonKey:
@@ -619,10 +624,11 @@ class RuleWorkspace:
                     self.live = {"status": "error", "text": _DUPLICATE_REPLY}
                     return
                 current["messages"].append({"role": "junie", "text": answer["message"]})
-                if isinstance(answer.get("unresolved"), list) and all(isinstance(item, str) for item in answer["unresolved"]):
-                    current["unresolved"] = answer["unresolved"]
+                unresolved = answer.get("unresolved")
+                if isinstance(unresolved, list) and all(isinstance(item, str) and item.strip() for item in unresolved):
+                    current["unresolved"] = unresolved
                 else:
-                    current["unresolved"] = ["Junieのレビュー結果が構造化されていません。確認して再実行してください。"]
+                    current["unresolved"] = ["Junieの回答を確認項目として読み取れませんでした。会話欄を確認して、再度指示してください。"]
                 if isinstance(answer.get("edit"), dict):
                     current["proposal"] = answer["edit"]
                 if isinstance(answer.get("plan"), dict):
