@@ -726,7 +726,11 @@ class RuleWorkspace:
                                    for line in old[part["start"] - 1:part["end"]] if line.strip())
             new_required = Counter(line for part in mandatory if part["source"] == source
                                    for line in current[part["start"] - 1:part["end"]])
-            if (old_required & Counter(current)) - new_required:
+            if old_required - Counter(current):
+                raise ValueError(
+                    f"{source}: 採用済みの必須行が改訂され、現在の原文と同一と確認できません。"
+                    "原文全体を必須にするか、適用範囲を確認して原文の分類を明示してください。")
+            if old_required - new_required:
                 raise ValueError("採用済みの必須行を詳細へ移す案は自動反映できません。原文の分類を明示して確認してください。")
 
     @staticmethod

@@ -372,6 +372,44 @@ end_line = 1
         with self.assertRaisesRegex(ValueError, "採用済みルールの原文"):
             self.send(opened, "preview")
 
+    def test_reworded_mandatory_exception_cannot_be_demoted_without_confirmation(self):
+        self.config_path.write_bytes(self.config_path.read_bytes().replace(
+            b"usage = 'required'", b"usage = 'reference'\ndescription = 'Original purpose'"))
+        original = self.app / "original.md"
+        base = "Required for every export.\nCSV example.\nException: retain audit IDs on retries.\n"
+        original.write_bytes(base.encode())
+        source = "rule-0001.md"
+
+        def plan(core, detail):
+            def parts(numbers):
+                return [{"source": source, "start": n, "end": n} for n in numbers]
+            return {"format_version": 2, "documents": [
+                {"path": "Agent.md", "title": "Core", "parts": parts(core)},
+                {"path": "details/csv.md", "title": "CSV", "description": "When exporting CSV",
+                 "parts": parts(detail)},
+            ]}
+
+        self.apply(self.optimize_with_plan(self.workspace.start(), plan((1, 3), (2,))))
+        settings = self.config_path.read_bytes()
+        draft = self.workspace.start()
+        edited = base.replace("retain audit IDs on retries", "never regenerate audit IDs when retrying")
+        draft = self.send(draft, "edit", source=source, text=edited)
+        draft = self.optimize_with_plan(draft, plan((1,), (2, 3)))
+        with self.assertRaisesRegex(ValueError, "rule-0001.md"):
+            self.send(draft, "preview")
+        self.assertEqual(self.config_path.read_bytes(), settings)
+        self.assertEqual(original.read_bytes(), base.encode())
+        self.assertEqual(self.workspace.file_text(draft["id"], source)["text"], edited)
+
+        # The absence of exact text is not evidence of scope: a safe placement
+        # remains possible without guessing if the whole source is mandatory.
+        whole = {"format_version": 2, "documents": [
+            {"path": "Agent.md", "title": "Core",
+             "parts": [{"source": source, "start": 1, "end": 3}]},
+        ]}
+        self.apply(self.optimize_with_plan(draft, whole))
+        self.assertIn("never regenerate audit IDs", self.run_guidelines("reworded-required"))
+
     def test_failed_final_state_write_never_exposes_new_markdown_at_the_old_revision(self):
         original_toml = self.config_path.read_bytes()
         original_rules = (self.app / "original.md").read_bytes()
